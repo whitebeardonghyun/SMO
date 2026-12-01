@@ -589,6 +589,536 @@
   }
   /*VENUES-END*/
 
+  /*CX-START*/
+  /* ---------- 🎟️ 취소표 줍기: 매진 회차의 취소표를 기다리는 사람 ↔ 취소표를 내놓는 사람 ---------- */
+  // 각 사람의 reviews/<id> 문서 안 cx 맵에 저장해요.  w… = 기다리기 { t:'w', mv, th, d, tm, z, n, front, at }   d… = 취소표 { t:'d', mv, th, d, tm, seats[], at }
+  const CX_THEATERS = ['CGV 대연', 'CGV 서면', 'CGV 서면삼정타워', 'CGV 센텀시티', 'CGV 해운대', 'CGV 남포', 'CGV 동래', 'CGV 아시아드', 'CGV 하단아트몰링', 'CGV 화명'];
+  const CX_ROWS = 'ABCDEFGHIJKLM'.split(''), CX_COLS = 16, CX_AISLE = [4, 12];   // 4|5, 12|13 사이가 통로 (표준 상영관)
+  const CX_ZONES = [['mid', '🎯', '명당', 'E~J열 가운데'], ['back', '🛋️', '뒤쪽', 'K열부터 끝까지'], ['aisle', '🚶', '통로석', '통로 바로 옆'], ['any', '👌', '어디든', '앞쪽만 빼고 아무 자리']];
+  const cxZoneLabel = (z) => { const x = CX_ZONES.find(q => q[0] === z); return x ? `${x[1]} ${x[2]}` : ''; };
+  const seatRC = (s) => { const m = String(s).trim().toUpperCase().match(/^([A-Z])\s*-?\s*(\d{1,2})$/); return m ? { r: CX_ROWS.indexOf(m[1]), c: +m[2] } : null; };
+  const isAisleSeat = (c) => [4, 5, 12, 13].includes(c);
+  function seatZones(rc) {
+    const z = [];
+    if (rc.r >= 4 && rc.r <= 9 && rc.c >= 5 && rc.c <= 12) z.push('mid');
+    if (rc.r >= 10) z.push('back');
+    if (isAisleSeat(rc.c)) z.push('aisle');
+    return z;
+  }
+  function seatFits(rc, w) {
+    if (!rc || rc.r < 0 || rc.c < 1 || rc.c > CX_COLS) return false;
+    if (rc.r <= 3) return !!w.front && (w.z === 'any' || (w.z === 'aisle' && isAisleSeat(rc.c)));   // 앞쪽(A~D)은 '앞쪽도 괜찮아요'일 때만
+    return w.z === 'any' || seatZones(rc).includes(w.z);
+  }
+  function seatsFit(seats, w) {
+    const rcs = (seats || []).map(seatRC).filter(Boolean);
+    if (+w.n === 2) return rcs.some(a => rcs.some(b => b.r === a.r && b.c === a.c + 1 && !CX_AISLE.includes(a.c) && seatFits(a, w) && seatFits(b, w)));   // 통로를 사이에 두지 않은 나란한 두 자리
+    return rcs.some(x => seatFits(x, w));
+  }
+  // 구역판: 상영관을 비율로 나눠요. 100석 넘으면 앞·중간·뒤 × 왼쪽·가운데·오른쪽 9칸, 61~89석은 앞·중간·뒤 3칸, 60석 이하는 앞·뒤 2칸
+  function cxLayout(total) {
+    if (total && total <= 60) return { rows: ['f', 'b'], cols: ['c'] };
+    if (total && total < 90) return { rows: ['f', 'm', 'b'], cols: ['c'] };
+    return { rows: ['f', 'm', 'b'], cols: ['l', 'c', 'r'] };
+  }
+  const CX_RN = { f: '앞', m: '중간', b: '뒤' }, CX_CN = { l: '왼쪽', c: '가운데', r: '오른쪽' };
+  function zoneName(k, wide = true) {
+    const [r, c] = String(k).split('-');
+    if (k === 'm-c') return '🎯 명당';
+    if (!wide) return { f: '앞쪽', m: '중간', b: '뒤쪽' }[r] || k;
+    return `${CX_RN[r] || ''} ${CX_CN[c] || ''}`.trim();
+  }
+  const ALL_ZONES = ['f-l', 'f-c', 'f-r', 'm-l', 'm-c', 'm-r', 'b-l', 'b-c', 'b-r'];
+  const CX_MAX_ZONES = 2;   // 구역은 최대 2개까지만 (다 고르면 구역을 나눈 의미가 없어요)
+  const CX_PRESETS = [['best', '🎯 명당만', ['m-c']], ['backc', '🛋️ 뒤 가운데만', ['b-c']], ['center', '↕️ 명당 + 뒤 가운데', ['m-c', 'b-c']]];
+  function zoneOfSeat(s) {   // 예전 좌석 번호(G7) → 구역 (표준 13열 · 16석 기준)
+    const rc = seatRC(s); if (!rc || rc.r < 0) return null;
+    const r = rc.r <= 3 ? 'f' : rc.r <= 9 ? 'm' : 'b'; const c = rc.c <= 4 ? 'l' : rc.c <= 12 ? 'c' : 'r';
+    return r + '-' + c;
+  }
+  function waitZones(w) {   // 예전 방식(z: mid/back/aisle/any) 기다리기도 구역으로 바꿔 읽어요
+    if (Array.isArray(w.zs) && w.zs.length) return w.zs;
+    const nf = ['m-l', 'm-c', 'm-r', 'b-l', 'b-c', 'b-r'];
+    return w.z === 'mid' ? ['m-c'] : w.z === 'back' ? ['b-l', 'b-c', 'b-r'] : w.front ? ALL_ZONES : nf;
+  }
+  const dropZone = (d) => d.zone || zoneOfSeat((d.seats || [])[0]) || 'm-c';
+  const dropCnt = (d) => +d.cnt || (d.seats || []).length || 1;
+  const dropLabel = (d) => `${zoneName(dropZone(d))} ${dropCnt(d)}석${d.aisle ? ' · 통로 쪽' : ''}${(d.seats || []).length ? ` (${d.seats.join(', ')})` : ''}`;
+  const waitLabel = (w) => { const zs = waitZones(w); return (zs.length >= 6 ? `${zs.length}개 구역` : zs.map(k => zoneName(k)).join(' · ')) + (+w.n === 2 ? ' · 2석 연석' : '') + (w.aisle ? ' · 통로 쪽' : ''); };
+  function cxMatch(d, w) {
+    if (!(d.mv === w.mv && d.th === w.th && d.d === w.d && d.tm === w.tm)) return false;
+    if (+w.n === 2 && dropCnt(d) < 2) return false;
+    if (w.aisle && !d.aisle) return false;
+    const z = dropZone(d), zs = waitZones(w);
+    if (zs.includes(z)) return true;
+    // 작은 상영관(칸이 적은 구역판)은 같은 줄(앞/중간/뒤)이면 맞는 걸로 봐요
+    return z.endsWith('-c') && zs.some(k => k[0] === z[0]);
+  }
+  function cxBoard(total, scr, showWaits, showDrops) {
+    const RL = cxLayoutOf(cxTheater(), scr); if (RL) return cxSeatBoard(RL, cxTheater(), scr, showWaits, showDrops);   // 실제 배치가 있으면 그걸로
+    const L = cxLayout(total); const wide = L.cols.length > 1;
+    const colShare = { l: wide ? 0.25 : 1, c: wide ? 0.5 : 1, r: 0.25 };
+    const grid = L.cols.map(c => c === 'c' && wide ? '2fr' : '1fr').join(' ');
+    const width = Math.min(760, 320 + (total || 200) * 0.9);
+    return `<div class="cx-board" style="max-width:${Math.round(width)}px"><div class="cx-screen">SCREEN</div>
+      <div class="cx-grid" style="grid-template-columns:${grid}">${L.rows.map(r => L.cols.map(c => {
+        const k = r + '-' + c, on = cxUI.zs.includes(k);
+        const est = total ? Math.max(1, Math.round(total / L.rows.length * colShare[c])) : 0;
+        const nw = new Set(showWaits.filter(w => waitZones(w).includes(k)).map(w => w.uid)).size;
+        const nd = showDrops.filter(d => dropZone(d) === k || (!wide && dropZone(d)[0] === r)).reduce((s, d) => s + dropCnt(d), 0);
+        return `<button type="button" class="cx-z z-${r}${k === 'm-c' || (!wide && r === 'm') ? ' best' : ''}${on ? ' on' : ''}${nd ? ' drop' : ''}" data-cx-zone="${k}" aria-pressed="${on}" style="--heat:${Math.min(1, nw / 5).toFixed(2)}">
+          <b>${zoneName(k, wide)}</b>${est ? `<span>약 ${est}석</span>` : ''}${nw ? `<em>🧍 ${nw}명 대기</em>` : ''}${nd ? `<i>🎟️ 취소표 ${nd}석!</i>` : ''}</button>`;
+      }).join('')).join('')}</div>
+      <div class="cx-board-info">${total ? `${esc(scr || '')} 전체 ${total}석을 비율로 나눈 구역이에요` : '상영관 크기를 몰라서 보통 크기로 나눴어요'} · 칸을 눌러 여러 개 고를 수 있어요</div></div>`;
+  }
+  // 실제 상영관 좌석 배치 (CGV 앱 좌석 선택 화면을 보고 옮겼어요)
+  // spec 형식: "열=좌석범위 좌석범위; ..."  (띄어쓰기 = 통로).  wheel: 장애인석, light: Light존 열
+  const CX_LAYOUT = {
+    'CGV 대연|1관': { spec: 'A=2-12; B-I=1-12', wheel: ['A2'], light: ['A', 'B'] },
+    'CGV 대연|2관': { spec: 'A=2-9; B-J=1-9; K-M=1-9 10-11', wheel: ['A2'], light: ['A', 'B'] },
+    'CGV 대연|3관': { spec: 'A=2-10; B-J=1-10; K-M=1-10 11-12', wheel: ['A2'], light: ['A', 'B'] },
+    'CGV 대연|4관': { spec: 'A=3-10; B-I=1-10; J-M=1-10 11-12', wheel: ['A3', 'A4'], light: ['A', 'B'] },
+    'CGV 대연|5관': { spec: 'A=4-5 6-17 20-24; B-I=4-5 6-19 20-24; J=5 6-19 20-24; K-M=1-5 6-19 20-24', wheel: ['A15', 'A16', 'A17'], light: ['A', 'B'] },
+    'CGV 대연|6관': { spec: 'A=1-8; B-J=1-9; K-M=1-9 10-11', wheel: ['A8'], light: ['A', 'B'] },
+    'CGV 대연|7관': { spec: 'A=3-10; B-J=1-10; K-M=1-10 11-12', wheel: ['A3', 'A4'], light: ['A', 'B'] },
+    'CGV 대연|8관': { spec: 'A=3-10; B-I=1-10; J-M=1-10 11-12', wheel: ['A3', 'A4'], light: ['A', 'B'] }
+  };
+  const cxLayoutOf = (th, scr) => (scr && CX_LAYOUT[th + '|' + scr]) || null;
+  const CX_ROWCHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  function expandLayout(L) {
+    const rows = [];
+    L.spec.split(';').map(s => s.trim()).filter(Boolean).forEach(part => {
+      const [rr, blocks] = part.split('='); const [a, b] = rr.trim().split('-');
+      const from = CX_ROWCHARS.indexOf(a.trim()), to = CX_ROWCHARS.indexOf((b || a).trim());
+      const bl = blocks.trim().split(/\s+/).map(x => { const [s, e] = x.split('-').map(Number); return [s, e || s]; });
+      for (let i = from; i <= to; i++) rows.push({ r: CX_ROWCHARS[i], blocks: bl });
+    });
+    let maxX = 0, main = null;
+    rows.forEach(row => {
+      let x = 0; row.cells = [];
+      row.blocks.forEach((bk, bi) => { x = bk[0] - 1 + bi; const x0 = x;   /* 좌석 번호 위치 그대로 (A2부터 시작하는 줄도 맞춰요) */ for (let n = bk[0]; n <= bk[1]; n++) { row.cells.push({ n, x, id: row.r + n }); x++; } if (!main || x - x0 > main[1] - main[0]) main = [x0, x]; });
+      maxX = Math.max(maxX, x);
+    });
+    // 구역: 줄은 앞·중간·뒤 1/3씩, 칸은 가장 큰 블록 기준 왼쪽 1/4 · 가운데 1/2 · 오른쪽 1/4 (블록 밖은 왼쪽/오른쪽)
+    const nr = rows.length, mw = main[1] - main[0];
+    rows.forEach((row, ri) => {
+      const rz = ri < Math.round(nr / 3) ? 'f' : ri < Math.round(nr * 2 / 3) ? 'm' : 'b';
+      row.cells.forEach(c => { const p = (c.x - main[0] + 0.5) / mw; c.z = rz + '-' + (c.x < main[0] ? 'l' : c.x >= main[1] ? 'r' : p < 0.25 ? 'l' : p < 0.75 ? 'c' : 'r'); });
+    });
+    return { rows, maxX, main };
+  }
+  function cxAvailZones() {
+    const L = cxLayoutOf(cxTheater(), cxUI.scr);
+    if (L) { const s = new Set(); expandLayout(L).rows.forEach(r => r.cells.forEach(c => s.add(c.z))); return ALL_ZONES.filter(z => s.has(z)); }
+    const G = cxLayout(cxUI.total); return G.rows.flatMap(r => G.cols.map(c => r + '-' + c));
+  }
+  function cxSeatBoard(L, th, scr, showWaits, showDrops) {
+    const { rows, maxX, main } = expandLayout(L);
+    // 구역 경계: 칸 구역(왼쪽/가운데/오른쪽)이 바뀌는 자리, 줄 구역(앞/중간/뒤)이 바뀌는 줄에 틈을 둬서 덩어리로 보이게 해요
+    const colX = x => { const p = (x - main[0] + 0.5) / (main[1] - main[0]); return x < main[0] ? 'l' : x >= main[1] ? 'r' : p < 0.25 ? 'l' : p < 0.75 ? 'c' : 'r'; };
+    const zb = new Set(); for (let x = 1; x < maxX; x++) if (colX(x) !== colX(x - 1)) zb.add(x);
+    let prevRz = null;
+    const count = {}; let total = 0; rows.forEach(r => r.cells.forEach(c => { count[c.z] = (count[c.z] || 0) + 1; total++; }));
+    const dropSeats = new Set(showDrops.flatMap(d => d.seats || [])), dropZ = new Set(showDrops.filter(d => !(d.seats || []).length).map(dropZone));
+    const grid = rows.map(row => {
+      const cells = Array(maxX).fill(null); row.cells.forEach(c => { cells[c.x] = c; });
+      const rz = row.cells.length ? row.cells[0].z[0] : prevRz, zt = prevRz && rz !== prevRz; prevRz = rz;
+      return `<div class="sb-r${zt ? ' zt' : ''}"><span class="sb-rl">${row.r}</span>${cells.map((c, x) => c ? `<button type="button" class="sb-s${zb.has(x) ? ' zl' : ''} z-${c.z[0]}${c.z === 'm-c' ? ' best' : ''}${cxUI.zs.includes(c.z) ? ' on' : ''}${dropSeats.has(c.id) ? ' drop' : dropZ.has(c.z) ? ' dropz' : ''}${(L.wheel || []).includes(c.id) ? ' wheel' : ''}${(L.light || []).includes(row.r) ? ' light' : ''}" data-cx-zone="${c.z}" title="${c.id} · ${zoneName(c.z)}">${c.n}</button>` : `<span class="sb-gap${zb.has(x) ? ' zl' : ''}"></span>`).join('')}<span class="sb-rl">${row.r}</span></div>`;
+    }).join('');
+    const zones = ALL_ZONES.filter(k => count[k]);
+    return `<div class="sb-wrap"><div class="cx-screen">SCREEN</div><div class="sb-hint" id="sb-hint">구역 위에 마우스를 올리면 구역 전체가 표시돼요</div><div class="sb-map">${grid}</div>
+      <div class="sb-legend"><span><i class="lg best"></i>🎯 명당</span><span><i class="lg f"></i>앞</span><span><i class="lg m"></i>중간</span><span><i class="lg b"></i>뒤</span>${(L.wheel || []).length ? '<span><i class="lg wheel"></i>장애인석</span>' : ''}${(L.light || []).length ? '<span><i class="lg light"></i>Light존</span>' : ''}<span><i class="lg drop"></i>취소표</span></div>
+      <div class="sb-zones">${zones.map(k => { const nw = new Set(showWaits.filter(w => waitZones(w).includes(k)).map(w => w.uid)).size; return `<button type="button" class="tag-btn" data-cx-zone="${k}" aria-pressed="${cxUI.zs.includes(k)}">${esc(zoneName(k))} · ${count[k]}석${nw ? ` · 🧍${nw}` : ''}</button>`; }).join('')}</div>
+      <div class="cx-board-info">✅ ${esc(th)} ${esc(scr)} 실제 좌석 배치 · 총 ${total}석 · 좌석이나 아래 버튼을 누르면 그 구역이 골라져요</div></div>`;
+  }
+  const showAt = (x) => new Date(`${x.d}T${x.tm || '23:59'}:00`);
+  const cxLive = (x) => showAt(x).getTime() > Date.now() - 10 * 60000;   // 상영 시작 10분 뒤까지
+  const dropLive = (x) => cxLive(x) && Date.now() - (x.at || 0) < 30 * 60000;   // 취소표는 30분 동안 보여요
+  const fmtMD = (d) => { const p = String(d).split('-'); return p.length === 3 ? `${+p[1]}/${+p[2]}` : d; };
+  const agoText = (at) => { const s = Math.max(0, Math.round((Date.now() - at) / 1000)); return s < 60 ? '방금 전' : s < 3600 ? `${Math.floor(s / 60)}분 전` : `${Math.floor(s / 3600)}시간 전`; };
+  function cxAll() {
+    const waits = [], drops = [];
+    reviewDocs.forEach(doc => Object.entries(doc.cx || {}).forEach(([k, v]) => { if (!v || !v.mv) return; const it = { ...v, key: k, uid: doc.uid }; if (v.t === 'w') waits.push(it); else if (v.t === 'd') drops.push(it); }));
+    return { waits, drops };
+  }
+  const cxUI = { th: CX_THEATERS[0], thOther: '', d: '', tm: '', z: 'mid', n: 1, front: false, sel: [], msg: '', err: false, busy: false, zs: ['m-c'], aisle: false, gz: 'm-c', gn: 1, gs: '', ga: false, total: 0 };
+  const cxTheater = () => cxUI.th === '__other' ? cxUI.thOther.trim().slice(0, 30) : cxUI.th;
+  function cxSync() {
+    const v = (id) => $(id)?.value;
+    if (v('cx-th') != null) cxUI.th = v('cx-th');
+    if (v('cx-th2') != null) cxUI.thOther = v('cx-th2');
+    if (v('cx-d') != null) cxUI.d = v('cx-d');
+    if (v('cx-tm') != null) cxUI.tm = v('cx-tm');
+    if ($('cx-front')) cxUI.front = $('cx-front').checked;
+    if ($('cx-aisle')) cxUI.aisle = $('cx-aisle').checked;
+    if (v('cx-gz') != null) cxUI.gz = v('cx-gz');
+    if (v('cx-gn') != null) cxUI.gn = +v('cx-gn');
+    if (v('cx-gs') != null) cxUI.gs = v('cx-gs');
+    if ($('cx-ga')) cxUI.ga = $('cx-ga').checked;
+  }
+  function cxMsg(t, err) { cxUI.msg = t; cxUI.err = !!err; const el = $('cx-msg'); if (el) { el.textContent = t; el.className = 'msg' + (err ? ' err' : ''); } }
+  function cxSeatMap(hl) {
+    return `<div class="cx-map" role="group" aria-label="좌석표"><div class="cx-screen">SCREEN</div>
+      ${CX_ROWS.map((r, ri) => `<div class="cx-r"><span class="cx-rl">${r}</span>${Array.from({ length: CX_COLS }, (_, i) => {
+        const c = i + 1, lab = r + c, z = seatZones({ r: ri, c });
+        const cls = ri <= 3 ? 'front' : z.includes('mid') ? 'mid' : ri >= 10 ? 'back' : 'side';
+        return `<button type="button" class="cx-s ${cls}${cxUI.sel.includes(lab) ? ' on' : ''}${hl.includes(lab) ? ' hl' : ''}${CX_AISLE.includes(c) ? ' gap' : ''}" data-cx-seat="${lab}" title="${lab}${hl.includes(lab) ? ' · 취소표!' : ''}" aria-pressed="${cxUI.sel.includes(lab)}">${c}</button>`;
+      }).join('')}<span class="cx-rl">${r}</span></div>`).join('')}
+      <div class="cx-legend"><span><i class="lg mid"></i>🎯 명당</span><span><i class="lg back"></i>🛋️ 뒤쪽</span><span><i class="lg side"></i>옆자리</span><span><i class="lg front"></i>앞쪽</span><span><i class="lg hl"></i>지금 나온 취소표</span></div>
+      <div class="hint">표준 상영관(A~M열 · 한 줄 16석) 배치예요. 극장·상영관별 실제 배치는 나중에 추가할 수 있어요.</div></div>`;
+  }
+  function cxBoxHTML(m, opts = {}) {
+    const { waits, drops } = cxAll();
+    const mw = waits.filter(w => w.mv === m.id && cxLive(w));
+    const md = drops.filter(d => d.mv === m.id && dropLive(d)).sort((a, b) => b.at - a.at);
+    const can = myId && canWrite && storeState === 'ready';
+    const people = new Set(mw.map(w => w.uid)).size;
+    const groups = {}; mw.forEach(w => { const k = `${w.th}|${w.d}|${w.tm}`; (groups[k] = groups[k] || []).push(w); });
+    const mine = mw.filter(w => w.uid === myId);
+    const th = cxTheater();
+    const sw = mw.filter(w => w.th === th && w.d === cxUI.d && w.tm === cxUI.tm), sd = md.filter(d => d.th === th && d.d === cxUI.d && d.tm === cxUI.tm);   // 고른 회차의 대기 · 취소표
+    const cgv = 'https://www.cgv.co.kr/ticket/';
+    return `${opts.fixed ? '' : `<div class="cx-head"><b>🧍 지금 <span class="cx-n">${people}</span>명이 이 영화 취소표를 기다리고 있어요</b><span class="muted">매진된 회차에서 원하는 구역 자리가 나오면 바로 알려 드려요</span></div>
+      ${md.length ? `<div class="cx-drops">${md.map(d => `<div class="cx-drop"><span class="cx-new">🎟️ 취소표</span><b>${esc(d.th)} · ${fmtMD(d.d)} ${esc(d.tm)}</b><span>${esc(dropLabel(d))}</span><span class="muted">${agoText(d.at)}</span>${d.uid === myId ? `<button type="button" class="cx-drop-del" data-cx-del2="${esc(d.key)}" title="내가 올린 취소표를 내려요">취소표 취소</button>` : ''}<a class="link" href="${cgv}" target="_blank" rel="noopener">CGV에서 잡기 ↗</a></div>`).join('')}</div>` : ''}
+      ${Object.keys(groups).length ? `<div class="cx-groups">${Object.entries(groups).sort((a, b) => b[1].length - a[1].length).map(([k, list]) => { const [gt, gd, gtm] = k.split('|'); 
+        return `<div class="cx-group"><div class="cx-gt"><b>${esc(gt)}</b><span class="muted">${fmtMD(gd)} ${esc(gtm)} · ${list.length}명</span></div><div class="cx-zc"><span>🎯 명당 <b>${list.filter(w => waitZones(w).includes('m-c')).length}</b></span><span>🛋️ 뒤쪽 <b>${list.filter(w => waitZones(w).some(k => k[0] === 'b')).length}</b></span><span>👥 2석 연석 <b>${list.filter(w => +w.n === 2).length}</b></span></div><button type="button" class="link" data-cx-pick="${esc(k)}">이 회차 기다리기</button></div>`; }).join('')}</div>` : ''}
+      ${mine.length ? `<div class="cx-mine"><span class="muted">내가 기다리는 회차</span>${mine.map(w => `<span class="cx-chip">${esc(w.th)} ${fmtMD(w.d)} ${esc(w.tm)} · ${esc(waitLabel(w))}<button type="button" data-cx-del="${esc(w.key)}" title="그만 기다리기" aria-label="그만 기다리기">✕</button></span>`).join('')}</div>` : ''}`}
+      ${can ? `<form id="cx-form" class="cx-form" autocomplete="off">
+        ${opts.fixed ? `<div class="cx-picked">🎬 <b>${esc(m.title)}</b><span>${esc(cxTheater())} ${esc(cxUI.scr || '')} · ${fmtMD(cxUI.d)} ${esc(cxUI.tm)}</span><span class="muted">이 회차를 <b>${new Set(cxAll().waits.filter(w => w.mv === m.id && w.th === cxTheater() && w.d === cxUI.d && w.tm === cxUI.tm && cxLive(w)).map(w => w.uid)).size}</b>명이 기다리고 있어요</span></div>` : `<div class="cx-row cx-when">
+          <label><span>극장</span><select id="cx-th">${CX_THEATERS.map(t => `<option ${cxUI.th === t ? 'selected' : ''}>${t}</option>`).join('')}<option value="__other" ${cxUI.th === '__other' ? 'selected' : ''}>직접 입력</option></select></label>
+          ${cxUI.th === '__other' ? `<label><span>극장 이름</span><input type="text" id="cx-th2" maxlength="30" placeholder="예: 메가박스 부산대" value="${esc(cxUI.thOther)}"></label>` : ''}
+          <label><span>날짜</span><input type="date" id="cx-d" value="${esc(cxUI.d)}"></label>
+          <label><span>시간</span><input type="time" id="cx-tm" value="${esc(cxUI.tm)}"></label>
+        </div>`}
+        <div class="cx-row"><span class="cx-l">구역</span><div class="tag-pick">${CX_PRESETS.map(([k, l, zs]) => { const on = zs.length === cxUI.zs.length && zs.every(z => cxUI.zs.includes(z)); return `<button type="button" class="tag-btn" data-cx-preset="${k}" aria-pressed="${on}">${l}</button>`; }).join('')}</div>
+          <label class="cx-chk"><input type="checkbox" id="cx-aisle" ${cxUI.aisle ? 'checked' : ''}> 🚶 통로 쪽이면 좋겠어요</label></div>
+        ${cxBoard(cxUI.total, cxUI.scr, sw, sd)}
+        <div class="cx-zsel">고른 구역: <b>${cxUI.zs.length ? cxUI.zs.map(k => esc(zoneName(k, cxLayout(cxUI.total).cols.length > 1))).join(' · ') : '구역판에서 칸을 눌러 주세요'}</b></div>
+        <div class="cx-row"><span class="cx-l">인원</span><div class="tag-pick"><button type="button" class="tag-btn" data-cx-n="1" aria-pressed="${cxUI.n === 1}">🙋 1석</button><button type="button" class="tag-btn" data-cx-n="2" aria-pressed="${cxUI.n === 2}">👫 2석 연석</button></div></div>
+        <div class="cx-actions"><span class="msg ${cxUI.err ? 'err' : ''}" id="cx-msg">${esc(cxUI.msg)}</span><button type="submit" class="submit" ${cxUI.busy ? 'disabled' : ''}>🙏 저도 기다릴래요</button></div>
+      </form>
+      <div class="cx-give"><div><b>🎟️ 취소표 내놓기</b><span class="muted">예매를 취소했다면 어느 구역 몇 석이었는지 알려 주세요. 기다리던 분들께 바로 알림이 가요.</span></div>
+        <div class="cx-give-f">
+          <label><span>구역</span><select id="cx-gz">${(() => { const wide = !!cxLayoutOf(cxTheater(), cxUI.scr) || cxLayout(cxUI.total).cols.length > 1; return cxAvailZones().map(k => `<option value="${k}" ${cxUI.gz === k ? 'selected' : ''}>${esc(zoneName(k, wide))}</option>`).join(''); })()}</select></label>
+          <label><span>몇 석</span><select id="cx-gn">${[1, 2, 3, 4].map(n => `<option value="${n}" ${+cxUI.gn === n ? 'selected' : ''}>${n}석</option>`).join('')}</select></label>
+          <label><span>좌석 번호 (몰라도 돼요)</span><input type="text" id="cx-gs" maxlength="30" placeholder="예: G7, G8" value="${esc(cxUI.gs)}"></label>
+          <label class="cx-chk"><input type="checkbox" id="cx-ga" ${cxUI.ga ? 'checked' : ''}> 통로 쪽</label>
+          <button type="button" class="submit ghost" data-cx-give>취소표 올리기</button>
+        </div></div>`
+      : `<div class="note">${storeState === 'loading' ? '불러오는 중…' : '로그인하면 취소표를 기다리거나 내놓을 수 있어요.'}</div>`}`;
+  }
+  function renderCx(force) {
+    const r = currentRoute(); const listMode = r.view === 'list' && r.kind === 'movies-cx'; if (r.view !== 'movie' && !listMode) return;
+    const box = $('cx-box'); const m = listMode ? (cxUI.mv ? cxFind(cxUI.mv) : null) : findMovie(r.id); if (!box || !m) return;
+    const a = document.activeElement;
+    if (!force && a && box.contains(a) && /^(INPUT|SELECT)$/.test(a.tagName)) { const n = box.querySelector('.cx-n'); if (n) n.textContent = new Set(cxAll().waits.filter(w => w.mv === m.id && cxLive(w)).map(w => w.uid)).size; return; }   // 입력 중에는 숫자만 바꿔요
+    cxSync(); if (!cxUI.d) cxUI.d = ymd(new Date()); box.innerHTML = cxBoxHTML(m, { fixed: listMode });
+  }
+  function cxClean(cx) {   // 지난 회차 · 오래된 취소표 정리
+    Object.entries(cx).forEach(([k, v]) => { if (!v || ((v.t === 'w' || v.t === 's') && !cxLive(v)) || (v.t === 'd' && Date.now() - (v.at || 0) > 86400000)) delete cx[k]; });
+    return cx;
+  }
+  async function cxAddWait(m) {
+    if (cxUI.busy) return; cxSync();
+    const th = cxTheater();
+    if (!th) return cxMsg('극장을 골라 주세요.', true);
+    if (!cxUI.d || !cxUI.tm) return cxMsg('날짜와 시간을 입력해 주세요.', true);
+    if (!cxLive({ d: cxUI.d, tm: cxUI.tm })) return cxMsg('이미 지난 회차예요.', true);
+    const cx = cxClean({ ...(myDoc().cx || {}) });
+    if (!cxUI.zs.length) return cxMsg('구역판에서 원하는 칸을 골라 주세요.', true);
+    if (Object.values(cx).some(w => w.t === 'w' && w.mv === m.id && w.th === th && w.d === cxUI.d && w.tm === cxUI.tm && (w.zs || []).slice().sort().join() === cxUI.zs.slice().sort().join() && +w.n === cxUI.n)) return cxMsg('이미 같은 조건으로 기다리고 있어요.', true);
+    if (Object.keys(cx).length >= 40) return cxMsg('알림은 40개까지 걸 수 있어요. 지난 알림을 지워 주세요.', true);
+    cx['w' + Date.now().toString(36)] = { t: 'w', mv: m.id, title: m.title, th, d: cxUI.d, tm: cxUI.tm, zs: [...cxUI.zs.slice(0, CX_MAX_ZONES)], n: cxUI.n, aisle: !!cxUI.aisle, at: Date.now() };
+    cxUI.busy = true; cxMsg('등록하는 중…');
+    try { await saveMyDoc({ cx }); cxUI.msg = ''; toast('🔔 취소표가 나오면 바로 알려 드릴게요'); cxAskNotify(); }
+    catch { cxMsg('저장하지 못했어요. 잠시 후 다시 시도해 주세요.', true); }
+    finally { cxUI.busy = false; renderCx(); }
+  }
+  async function cxGive(m) {
+    if (cxUI.busy) return; cxSync();
+    const th = cxTheater();
+    if (!th || !cxUI.d || !cxUI.tm) return cxMsg('극장 · 날짜 · 시간을 먼저 맞춰 주세요.', true);
+    if (!cxUI.gz) return cxMsg('취소한 자리의 구역을 골라 주세요.', true);
+    const seats = String(cxUI.gs || '').split(/[,\s]+/).map(s => s.trim().toUpperCase()).filter(s => /^[A-Z]\d{1,2}$/.test(s)).slice(0, 8);
+    const cx = cxClean({ ...(myDoc().cx || {}) });
+    cx['d' + Date.now().toString(36)] = { t: 'd', mv: m.id, title: m.title, th, d: cxUI.d, tm: cxUI.tm, zone: cxUI.gz, cnt: Math.max(+cxUI.gn || 1, seats.length), seats, aisle: !!cxUI.ga, at: Date.now() };
+    cxUI.busy = true;
+    try { await saveMyDoc({ cx }); cxUI.gs = ''; cxUI.ga = false; cxUI.msg = ''; toast('🎟️ 취소표를 올렸어요. 기다리던 분들께 알림이 가요'); }
+    catch { cxMsg('저장하지 못했어요. 잠시 후 다시 시도해 주세요.', true); }
+    finally { cxUI.busy = false; renderCx(); }
+  }
+  // 내가 걸어둔 취소표 알림(기다리기)을 한 번에 모두 취소해요
+  async function cxDelAll() {
+    const cx = { ...(myDoc().cx || {}) }; const ks = Object.keys(cx).filter(k => cx[k] && (cx[k].t === 'w' || cx[k].t === 'd'));
+    if (!ks.length) return;
+    const nw = ks.filter(k => cx[k].t === 'w').length, nd = ks.length - nw;
+    if (!confirm(`내가 설정한 취소표를 모두 취소할까요?\n${[nw ? `· 기다리는 회차 ${nw}개` : '', nd ? `· 내가 올린 취소표 ${nd}개` : ''].filter(Boolean).join('\n')}`)) return;
+    ks.forEach(k => delete cx[k]);
+    try { await saveMyDoc({ cx }); toast('🔕 설정한 취소표를 모두 취소했어요'); } catch { toast('취소하지 못했어요. 잠시 후 다시 시도해 주세요.'); }
+  }
+  async function cxDel(key) {
+    const cx = { ...(myDoc().cx || {}) }; delete cx[key];
+    try { await saveMyDoc({ cx }); toast(String(key)[0] === 'd' ? '올린 취소표를 내렸어요' : '그만 기다리기로 했어요'); } catch { toast('지우지 못했어요.'); }
+  }
+  /* 알림: 내가 기다리는 조건에 맞는 취소표가 새로 나오면 화면 · 브라우저 알림 · 소리 */
+  const CX_SEEN_KEY = 'smo.cxseen.v1';
+  const cxSeen = (() => { try { return new Set(JSON.parse(localStorage.getItem(CX_SEEN_KEY)) || []); } catch { return new Set(); } })();
+  function cxAskNotify() { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch {} }
+  function cxBeep() {
+    try { const A = window.AudioContext || window.webkitAudioContext; const ac = new A(); [0, 0.18].forEach((t, i) => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = i ? 1046 : 784; g.gain.setValueAtTime(0.0001, ac.currentTime + t); g.gain.exponentialRampToValueAtTime(0.25, ac.currentTime + t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + t + 0.25); o.connect(g).connect(ac.destination); o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.3); }); } catch {}
+  }
+  function cxNotify(d) {
+    const text = `${d.title || ''} · ${d.th} ${fmtMD(d.d)} ${d.tm} · ${dropLabel(d)}`;
+    document.querySelector('.cx-alert')?.remove();
+    const el = document.createElement('div'); el.className = 'cx-alert'; el.setAttribute('role', 'alert');
+    el.innerHTML = `<span class="cx-alert-e">🎟️</span><div><b>취소표가 나왔어요!</b><span>${esc(text)}</span></div><a class="submit" href="https://www.cgv.co.kr/ticket/" target="_blank" rel="noopener">CGV에서 잡기 ↗</a><button type="button" aria-label="닫기">✕</button>`;
+    el.querySelector('button').onclick = () => el.remove();
+    document.body.appendChild(el); setTimeout(() => el.remove(), 30000);
+    cxBeep();
+    try { if ('Notification' in window && Notification.permission === 'granted') { const n = new Notification('🎟️ 취소표가 나왔어요!', { body: text, tag: d.uid + d.key }); n.onclick = () => { window.focus(); location.hash = '#movie-' + d.mv; n.close(); }; } } catch {}
+  }
+  function cxCheck() {
+    if (!myId) return;
+    const { waits, drops } = cxAll();
+    const mine = waits.filter(w => w.uid === myId && cxLive(w)); if (!mine.length) return;
+    let changed = false;
+    drops.filter(dropLive).forEach(d => {
+      if (d.uid === myId) return;   // 내가 올린 취소표는 나한테 알리지 않아요
+      const id = d.uid + ':' + d.key; if (cxSeen.has(id)) return;
+      const w = mine.find(w => cxMatch(d, w)); if (!w) return;
+      cxSeen.add(id); changed = true;
+      if ((d.at || 0) >= (w.at || 0)) cxNotify(d);   // 기다리기 시작한 뒤에 나온 표만 알림
+    });
+    if (changed) { try { localStorage.setItem(CX_SEEN_KEY, JSON.stringify([...cxSeen].slice(-200))); } catch {} }
+  }
+  document.addEventListener('click', async (e) => {
+    if (!e.target.closest('#cx-box')) return;
+    const r0 = currentRoute(); const m = r0.view === 'movie' ? findMovie(r0.id) : cxFind(cxUI.mv); if (!m) return;
+    let b;
+    if ((b = e.target.closest('[data-cx-zone]'))) { cxSync(); const k = b.dataset.cxZone; if (!cxUI.zs.includes(k) && cxUI.zs.length >= CX_MAX_ZONES) { toast(`구역은 최대 ${CX_MAX_ZONES}개까지 고를 수 있어요. 고른 구역 하나를 먼저 풀어 주세요`); return; } cxUI.zs = cxUI.zs.includes(k) ? cxUI.zs.filter(x => x !== k) : [...cxUI.zs, k]; cxUI.gz = k; const gs = $('cx-gz'); if (gs) gs.value = k; renderCx(); return; }
+    if ((b = e.target.closest('[data-cx-preset]'))) { cxSync(); const p = CX_PRESETS.find(x => x[0] === b.dataset.cxPreset); const avail = cxAvailZones(); if (p) { let zs = p[2].filter(z => avail.includes(z)); if (!zs.length) zs = p[2].map(z => z[0] + '-c').filter((z, i, a) => avail.includes(z) && a.indexOf(z) === i); cxUI.zs = zs; } renderCx(); return; }
+    if ((b = e.target.closest('[data-cx-n]'))) { cxSync(); cxUI.n = +b.dataset.cxN; renderCx(); return; }
+    if ((b = e.target.closest('[data-cx-seat]'))) { cxSync(); const s = b.dataset.cxSeat; cxUI.sel = cxUI.sel.includes(s) ? cxUI.sel.filter(x => x !== s) : [...cxUI.sel, s]; renderCx(); return; }
+    if ((b = e.target.closest('[data-cx-pick]'))) { const [th, d, tm] = b.dataset.cxPick.split('|'); Object.assign(cxUI, CX_THEATERS.includes(th) ? { th } : { th: '__other', thOther: th }, { d, tm }); renderCx(); $('cx-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    if ((b = e.target.closest('[data-cx-del]'))) { await cxDel(b.dataset.cxDel); return; }
+    if (e.target.closest('[data-cx-give]')) { await cxGive(m); return; }
+  });
+  document.addEventListener('change', (e) => { if (e.target.id === 'cx-th' || e.target.id === 'cx-d' || e.target.id === 'cx-tm') { cxSync(); renderCx(true); } });
+  document.addEventListener('submit', async (e) => { if (e.target.id !== 'cx-form') return; e.preventDefault(); const r0 = currentRoute(); const m = r0.view === 'movie' ? findMovie(r0.id) : cxFind(cxUI.mv); if (m) await cxAddWait(m); });
+  // 영화 하위 항목 '취소표 줍기': ① 극장 → ② 상영관별 영화·시간 → ③ 구역·인원 정하고 기다리기
+  // 실제 CGV 시간표는 가져올 수 없어서, 상영 중인 영화로 '예시 시간표'를 만들고 실제 회차는 직접 추가할 수 있어요 (cx 맵의 s… = { t:'s', th, d, scr, mv, tm })
+  let scrollTarget = null;   // 영화로 이동한 뒤 '취소표 줍기' 칸으로 바로 내려가기
+  // CGV 사이트 '극장별 예매'에서 2026-11-30에 직접 확인한 12/1(화) 실제 시간표  [상영관, 영화, 표기, 시작, 끝, 남은 좌석, 전체 좌석]
+  const CX_REAL_NOTE = '11/30 CGV 사이트에서 확인';
+  const CX_REAL = {
+    'CGV 대연': { '2026-12-01': [
+      ['3관', '극장판 진격의 거인-자유의 날개', '자막', '16:20', '18:31', 135, 135],
+      ['6관', '극장판 치이카와-인어 섬의 비밀', '자막', '13:00', '14:49', 120, 122], ['6관', '극장판 치이카와-인어 섬의 비밀', '더빙', '15:20', '17:09', 121, 122], ['6관', '극장판 치이카와-인어 섬의 비밀', '자막', '17:40', '19:29', 122, 122], ['6관', '극장판 치이카와-인어 섬의 비밀', '자막', '20:00', '21:49', 120, 122],
+      ['7관', '명탐정 코난-30호 살인 사건', '더빙', '17:40', '19:23', 134, 134],
+      ['2관', '미트 페어런츠 4', '', '17:10', '19:05', 122, 122],
+      ['8관', '슬픈 열대', '', '13:00', '14:57', 129, 136], ['8관', '슬픈 열대', '', '15:20', '17:17', 133, 136], ['8관', '슬픈 열대', '', '17:40', '19:37', 135, 136], ['3관', '슬픈 열대', '', '19:10', '21:07', 133, 135], ['8관', '슬픈 열대', '', '20:00', '21:57', 135, 136], ['4관', '슬픈 열대', '', '21:00', '22:57', 135, 136],
+      ['2관', '임영웅│아임 히어로 더 스타디움 2', '', '14:00', '16:34', 120, 122],
+      ['4관', '최종면접', '', '16:20', '18:17', 136, 136],
+      ['5관', '폭설', '', '13:00', '14:39', 275, 279], ['1관', '폭설', '', '14:00', '15:39', 107, 107], ['5관', '폭설', '', '15:20', '16:59', 279, 279], ['1관', '폭설', '', '16:20', '17:59', 107, 107], ['5관', '폭설', '', '17:40', '19:19', 277, 279], ['1관', '폭설', '', '18:40', '20:19', 104, 107], ['5관', '폭설', '', '20:00', '21:39', 278, 279], ['1관', '폭설', '', '21:00', '22:39', 107, 107],
+      ['4관', '폴2-데드포인트', '', '14:00', '15:48', 134, 136], ['4관', '폴2-데드포인트', '', '18:40', '20:28', 136, 136],
+      ['3관', '하트 오브 비스트', '', '14:00', '15:51', 135, 135],
+      ['2관', '헝거게임 50번째 추첨의 날', '', '19:30', '22:18', 122, 122],
+      ['7관', '헥스-마녀왕국', '자막', '13:00', '14:59', 131, 134], ['7관', '헥스-마녀왕국', '더빙', '15:20', '17:19', 134, 134], ['7관', '헥스-마녀왕국', '자막', '20:00', '21:59', 131, 134]
+    ] },
+    'CGV 서면': { '2026-12-01': [
+      ['ART2관', '거짓말-4K 무삭제 완전판', '', '20:30', '22:32', 33, 48],
+      ['4DX관', '극장판 진격의 거인-자유의 날개', '4DX · 자막', '15:10', '17:21', 116, 132], ['4DX관', '극장판 진격의 거인-자유의 날개', '4DX · 자막', '20:05', '22:16', 115, 132], ['2관', '극장판 진격의 거인-자유의 날개', '자막', '16:35', '18:46', 170, 171],
+      ['3관 BUSINESS', '극장판 치이카와-인어 섬의 비밀', '자막', '10:20', '12:09', 159, 165], ['3관 BUSINESS', '극장판 치이카와-인어 섬의 비밀', '더빙', '15:00', '16:49', 162, 165], ['3관 BUSINESS', '극장판 치이카와-인어 섬의 비밀', '자막', '17:10', '18:59', 161, 165],
+      ['임권택관 ART1관', '낮과 밤은 서로에게', '', '21:40', '23:10', 92, 94],
+      ['2관', '눈 내리는 여름, 너에게', '', '11:15', '12:59', 171, 171],
+      ['ART2관', '더 랍스터', '', '11:40', '13:48', 42, 48], ['임권택관 ART1관', '더 랍스터', '', '13:50', '15:58', 90, 94],
+      ['임권택관 ART1관', '레이오버 호텔', '', '19:15', '21:07', 91, 94],
+      ['2관', '로미오와 줄리엣', '', '13:30', '16:15', 168, 171],
+      ['ART2관', '마른 잎', '', '14:20', '17:36', 44, 48],
+      ['3관 BUSINESS', '명탐정 코난-30호 살인 사건', '더빙', '19:20', '21:03', 164, 165],
+      ['SCREENX관', '명탐정 코난-하이웨이의 타천사', 'SCREENX · 자막', '18:45', '20:44', 340, 340], ['SCREENX관', '명탐정 코난-하이웨이의 타천사', 'SCREENX · 자막', '21:05', '23:04', 340, 340], ['4DX관', '명탐정 코난-하이웨이의 타천사', '4DX · 더빙', '12:50', '14:49', 131, 132], ['4DX관', '명탐정 코난-하이웨이의 타천사', '4DX · 더빙', '17:45', '19:44', 130, 132],
+      ['8관', '미트 페어런츠 4', '', '10:50', '12:45', 159, 166],
+      ['6관', '슬픈 열대', '', '10:40', '12:37', 166, 166], ['9관', '슬픈 열대', '', '11:40', '13:37', 233, 237], ['6관', '슬픈 열대', '', '13:00', '14:57', 163, 166], ['9관', '슬픈 열대', '', '14:00', '15:57', 235, 237], ['6관', '슬픈 열대', '', '15:20', '17:17', 166, 166], ['6관', '슬픈 열대', '', '17:50', '19:47', 165, 166], ['9관', '슬픈 열대', '', '18:40', '20:37', 228, 237], ['6관', '슬픈 열대', '', '20:10', '22:07', 166, 166], ['9관', '슬픈 열대', '', '21:00', '22:57', 236, 237],
+      ['3관 BUSINESS', '아름다운 초저녁달', '', '12:30', '14:39', 163, 165],
+      ['임권택관 ART1관', '와일드 호스 나인', '', '11:20', '13:26', 88, 94], ['ART2관', '와일드 호스 나인', '', '18:00', '20:06', 33, 48],
+      ['9관', '완벽한 집', '', '16:20', '18:05', 235, 237], ['8관', '완벽한 집', '', '22:00', '23:45', 156, 166],
+      ['2관', '원스', '', '21:35', '23:11', 167, 171],
+      ['SCREENX관', '임영웅│아임 히어로 더 스타디움 2', 'SCREENX', '10:00', '12:34', 335, 340], ['SCREENX관', '임영웅│아임 히어로 더 스타디움 2', 'SCREENX', '12:55', '15:29', 332, 340], ['SCREENX관', '임영웅│아임 히어로 더 스타디움 2', 'SCREENX', '15:50', '18:24', 337, 340],
+      ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX', '11:00', '13:34', 356, 358], ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX', '13:55', '16:29', 353, 358], ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX', '16:50', '19:24', 357, 358], ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX', '19:45', '22:19', 347, 358],
+      ['임권택관 ART1관', '포킴스-네 남자의 이야기', '', '16:40', '18:52', 93, 94],
+      ['4관', '폭설', '', '10:00', '11:39', 235, 237], ['4관', '폭설', '', '12:10', '13:49', 237, 237], ['7관', '폭설', '', '13:10', '14:49', 166, 166], ['4관', '폭설', '', '14:10', '15:49', 237, 237], ['7관', '폭설', '', '15:10', '16:49', 166, 166], ['4관', '폭설', '', '16:10', '17:49', 237, 237], ['7관', '폭설', '', '17:20', '18:59', 164, 166], ['4관', '폭설', '', '18:10', '19:49', 237, 237], ['7관', '폭설', '', '19:30', '21:09', 166, 166], ['4관', '폭설', '', '20:20', '21:59', 237, 237], ['7관', '폭설', '', '21:30', '23:09', 166, 166],
+      ['7관', '폴2-데드포인트', '', '11:00', '12:48', 166, 166],
+      ['3관 BUSINESS', '하트 오브 비스트', '', '21:25', '23:16', 164, 165],
+      ['8관', '헝거게임 50번째 추첨의 날', '', '13:20', '16:08', 155, 166], ['8관', '헝거게임 50번째 추첨의 날', '', '18:50', '21:38', 158, 166],
+      ['4DX관', '헥스-마녀왕국', '4DX · 자막', '10:30', '12:29', 129, 132], ['8관', '헥스-마녀왕국', '자막', '16:30', '18:29', 160, 166], ['2관', '헥스-마녀왕국', '자막', '19:10', '21:09', 169, 171]
+    ] },
+    'CGV 서면삼정타워': { '2026-12-01': [
+      ['4관 greencore', '극장판 진격의 거인-자유의 날개', '자막', '18:35', '20:46', 137, 142],
+      ['4관 greencore', '극장판 치이카와-인어 섬의 비밀', '자막', '11:15', '13:04', 137, 142], ['4관 greencore', '극장판 치이카와-인어 섬의 비밀', '자막', '16:30', '18:19', 133, 142],
+      ['4관 greencore', '라라랜드', '', '21:05', '23:23', 137, 142],
+      ['3관', '명탐정 코난-30호 살인 사건', '더빙', '14:45', '16:28', 164, 176], ['3관', '명탐정 코난-30호 살인 사건', '더빙', '19:50', '21:33', 171, 176],
+      ['7관 리클라이너', '슬픈 열대', '', '10:45', '12:42', 114, 124], ['7관 리클라이너', '슬픈 열대', '', '13:00', '14:57', 105, 124], ['7관 리클라이너', '슬픈 열대', '', '15:15', '17:12', 104, 124], ['7관 리클라이너', '슬픈 열대', '', '17:30', '19:27', 107, 124], ['7관 리클라이너', '슬픈 열대', '', '19:45', '21:42', 104, 124], ['7관 리클라이너', '슬픈 열대', '', '22:00', '23:57', 112, 124],
+      ['6관 리클라이너', '폭설', '', '10:00', '11:39', 113, 124], ['5관 리클라이너', '폭설', '', '10:30', '12:09', 106, 116], ['1관 리클라이너', '폭설', '', '11:00', '12:39', 148, 159], ['8관 리클라이너', '폭설', '', '11:30', '13:09', 108, 116],
+      ['6관 리클라이너', '폭설', '', '12:00', '13:39', 112, 124], ['5관 리클라이너', '폭설', '', '12:30', '14:09', 110, 116], ['1관 리클라이너', '폭설', '', '13:00', '14:39', 147, 159], ['8관 리클라이너', '폭설', '', '13:30', '15:09', 106, 116],
+      ['6관 리클라이너', '폭설', '', '14:00', '15:39', 110, 124], ['5관 리클라이너', '폭설', '', '14:30', '16:09', 110, 116], ['1관 리클라이너', '폭설', '', '15:00', '16:39', 148, 159], ['8관 리클라이너', '폭설', '', '15:30', '17:09', 107, 116],
+      ['6관 리클라이너', '폭설', '', '16:00', '17:39', 113, 124], ['5관 리클라이너', '폭설', '', '16:30', '18:09', 109, 116], ['1관 리클라이너', '폭설', '', '17:00', '18:39', 143, 159], ['8관 리클라이너', '폭설', '', '17:30', '19:09', 108, 116],
+      ['6관 리클라이너', '폭설', '', '18:00', '19:39', 110, 124], ['5관 리클라이너', '폭설', '', '18:30', '20:09', 106, 116], ['1관 리클라이너', '폭설', '', '19:00', '20:39', 147, 159], ['8관 리클라이너', '폭설', '', '19:30', '21:09', 103, 116],
+      ['6관 리클라이너', '폭설', '', '20:00', '21:39', 111, 124], ['5관 리클라이너', '폭설', '', '20:30', '22:09', 108, 116], ['1관 리클라이너', '폭설', '', '21:00', '22:39', 149, 159], ['8관 리클라이너', '폭설', '', '21:30', '23:09', 108, 116], ['6관 리클라이너', '폭설', '', '22:00', '23:39', 111, 124],
+      ['3관', '폴2-데드포인트', '', '10:35', '12:23', 171, 176], ['3관', '폴2-데드포인트', '', '12:40', '14:28', 170, 176], ['3관', '폴2-데드포인트', '', '21:50', '23:38', 171, 176],
+      ['4관 greencore', '헝거게임 50번째 추첨의 날', '', '13:25', '16:13', 133, 142], ['3관', '헝거게임 50번째 추첨의 날', '', '16:45', '19:33', 173, 176],
+      ['2관', '헥스-마녀왕국', '자막', '12:30', '14:29', 169, 176], ['2관', '헥스-마녀왕국', '자막', '14:50', '16:49', 170, 176], ['2관', '헥스-마녀왕국', '자막', '17:10', '19:09', 173, 176], ['2관', '헥스-마녀왕국', '자막', '19:30', '21:29', 166, 176], ['2관', '헥스-마녀왕국', '자막', '21:50', '23:49', 173, 176]
+    ] },
+    'CGV 센텀시티': { '2026-12-01': [
+      ['4DX관', '극장판 진격의 거인-자유의 날개', '4DX · 자막', '13:15', '15:26', 124, 128], ['4DX관', '극장판 진격의 거인-자유의 날개', '4DX · 자막', '18:25', '20:36', 114, 128],
+      ['5관', '극장판 치이카와-인어 섬의 비밀', '자막', '10:40', '12:29', 276, 278], ['5관', '극장판 치이카와-인어 섬의 비밀', '자막', '12:50', '14:39', 278, 278], ['6관', '극장판 치이카와-인어 섬의 비밀', '자막', '17:50', '19:39', 328, 333],
+      ['2관 SCREENX', '명탐정 코난-하이웨이의 타천사', 'SCREENX · 자막', '11:00', '12:59', 123, 124], ['2관 SCREENX', '명탐정 코난-하이웨이의 타천사', 'SCREENX · 자막', '22:25', '24:24', 124, 124], ['4DX관', '명탐정 코난-하이웨이의 타천사', 'ULTRA 4DX · 자막', '15:50', '17:49', 122, 128], ['4DX관', '명탐정 코난-하이웨이의 타천사', 'ULTRA 4DX · 자막', '21:00', '22:59', 126, 128],
+      ['7관 리클라이너', '미트 페어런츠 4', '', '10:20', '12:15', 89, 93],
+      ['템퍼 시네마', '슬픈 열대', 'CINE de CHEF', '13:20', '15:12', 30, 30], ['템퍼 시네마', '슬픈 열대', 'CINE de CHEF', '20:40', '22:32', 22, 30], ['스트레스리스 시네마', '슬픈 열대', 'CINE de CHEF', '17:10', '19:02', 60, 60],
+      ['3관 리클라이너', '슬픈 열대', '', '09:40', '11:37', 140, 142], ['3관 리클라이너', '슬픈 열대', '', '12:00', '13:57', 128, 142], ['3관 리클라이너', '슬픈 열대', '', '14:20', '16:17', 127, 142], ['3관 리클라이너', '슬픈 열대', '', '16:40', '18:37', 140, 142], ['3관 리클라이너', '슬픈 열대', '', '19:10', '21:07', 131, 142], ['6관', '슬픈 열대', '', '20:00', '21:57', 329, 333], ['3관 리클라이너', '슬픈 열대', '', '21:35', '23:32', 141, 142], ['6관', '슬픈 열대', '', '22:30', '24:27', 333, 333],
+      ['2관 SCREENX', '임영웅│아임 히어로 더 스타디움 2', 'SCREENX', '13:40', '16:14', 106, 124], ['2관 SCREENX', '임영웅│아임 히어로 더 스타디움 2', 'SCREENX', '16:35', '19:09', 121, 124], ['2관 SCREENX', '임영웅│아임 히어로 더 스타디움 2', 'SCREENX', '19:30', '22:04', 124, 124],
+      ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX LASER', '09:50', '12:24', 411, 422], ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX LASER', '12:45', '15:19', 408, 422], ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX LASER', '15:40', '18:14', 413, 422], ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX LASER', '18:35', '21:09', 419, 422], ['IMAX관', '임영웅│아임 히어로 더 스타디움 2', 'IMAX LASER', '21:30', '24:04', 420, 422],
+      ['템퍼 시네마', '폭설', 'CINE de CHEF', '10:40', '12:14', 28, 30], ['스트레스리스 시네마', '폭설', 'CINE de CHEF', '12:30', '14:04', 60, 60], ['스트레스리스 시네마', '폭설', 'CINE de CHEF', '19:40', '21:14', 60, 60],
+      ['4관 리클라이너', '폭설', '', '11:50', '13:29', 156, 169], ['4관 리클라이너', '폭설', '', '13:50', '15:29', 165, 169], ['5관', '폭설', '', '15:00', '16:39', 277, 278], ['4관 리클라이너', '폭설', '', '16:00', '17:39', 159, 169], ['5관', '폭설', '', '17:00', '18:39', 277, 278], ['4관 리클라이너', '폭설', '', '18:00', '19:39', 167, 169], ['5관', '폭설', '', '19:00', '20:39', 276, 278], ['4관 리클라이너', '폭설', '', '20:10', '21:49', 162, 169], ['5관', '폭설', '', '21:10', '22:49', 278, 278], ['4관 리클라이너', '폭설', '', '22:10', '23:49', 167, 169],
+      ['6관', '폴2-데드포인트', '', '11:00', '12:48', 332, 333],
+      ['7관 리클라이너', '하트 오브 비스트', '', '16:10', '18:01', 92, 93],
+      ['템퍼 시네마', '헝거게임 50번째 추첨의 날', 'CINE de CHEF', '16:20', '19:03', 30, 30], ['7관 리클라이너', '헝거게임 50번째 추첨의 날', '', '12:35', '15:23', 91, 93], ['7관 리클라이너', '헝거게임 50번째 추첨의 날', '', '20:50', '23:38', 88, 93],
+      ['4DX관', '헥스-마녀왕국', '4DX · 자막', '10:50', '12:49', 128, 128], ['스트레스리스 시네마', '헥스-마녀왕국', 'CINE de CHEF · 자막', '10:00', '11:54', 60, 60], ['스트레스리스 시네마', '헥스-마녀왕국', 'CINE de CHEF · 자막', '14:40', '16:34', 60, 60],
+      ['6관', '헥스-마녀왕국', '자막', '13:10', '15:09', 332, 333], ['7관 리클라이너', '헥스-마녀왕국', '자막', '18:30', '20:29', 89, 93], ['6관', '헥스-마녀왕국', '더빙', '15:30', '17:29', 331, 333]
+    ] }
+  };
+  // 12/2(수) · 12/3(목) 실제 시간표 (11/30 CGV 사이트에서 확인)
+  Object.entries({"CGV 센텀시티|2026-12-02":[["5관","극장판 진격의 거인-자유의 날개","자막","12:00","14:11",278,278],["6관","극장판 치이카와-인어 섬의 비밀","자막","11:00","12:49",236,333],["6관","극장판 치이카와-인어 섬의 비밀","자막","15:30","17:19",331,333],["5관","극장판 치이카와-인어 섬의 비밀","자막","19:00","20:49",277,278],["IMAX관","듄-파트 2 특별판","IMAX LASER","10:30","13:35",287,422],["IMAX관","듄-파트 2 특별판","IMAX LASER","16:50","19:55",301,422],["IMAX관","듄-파트 2 특별판","IMAX LASER","20:15","23:20",283,422],["7관 리클라이너","러브 와이파이 궁","","15:00","16:59",75,93],["7관 리클라이너","러브 와이파이 궁","","17:20","19:19",78,93],["템퍼 시네마 CINE de CHEF","슬픈 열대","","19:40","21:32",30,30],["스트레스리스 시네마 CINE de CHEF","슬픈 열대","","12:30","14:22",60,60],["7관 리클라이너","슬픈 열대","","10:00","11:57",89,93],["3관 리클라이너","슬픈 열대","","11:10","13:07",138,142],["3관 리클라이너","슬픈 열대","","13:30","15:27",138,142],["3관 리클라이너","슬픈 열대","","16:00","17:57",135,142],["3관 리클라이너","슬픈 열대","","18:20","20:17",139,142],["3관 리클라이너","슬픈 열대","","20:40","22:37",136,142],["7관 리클라이너","완벽한 초대","","12:40","14:37",87,93],["7관 리클라이너","완벽한 초대","","19:50","21:47",92,93],["7관 리클라이너","완벽한 초대","","22:10","24:07",93,93],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","10:00","12:34",115,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","12:55","15:29",122,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","15:50","18:24",123,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","18:50","21:24",123,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","21:45","24:19",124,124],["IMAX관","임영웅│아임 히어로 더 스타디움 2","IMAX LASER","13:55","16:29",407,422],["5관","최종면접","","14:40","16:37",278,278],["4DX관","폭설","4DX","09:50","11:29",128,128],["템퍼 시네마 CINE de CHEF","폭설","","10:40","12:14",26,30],["템퍼 시네마 CINE de CHEF","폭설","","17:00","18:34",28,30],["4관 리클라이너","폭설","","12:10","13:49",165,169],["4관 리클라이너","폭설","","14:10","15:49",166,169],["4관 리클라이너","폭설","","16:10","17:49",160,169],["5관","폭설","","17:00","18:39",278,278],["4관 리클라이너","폭설","","18:10","19:49",163,169],["4관 리클라이너","폭설","","20:20","21:59",163,169],["5관","폭설","","21:20","22:59",278,278],["4관 리클라이너","폭설","","22:30","24:09",168,169],["5관","폴2-데드포인트","","09:50","11:38",278,278],["템퍼 시네마 CINE de CHEF","헝거게임 50번째 추첨의 날","","13:20","16:03",28,30],["스트레스리스 시네마 CINE de CHEF","헥스-마녀왕국","자막","10:00","11:54",60,60],["6관","헥스-마녀왕국","자막","13:10","15:09",333,333],["6관","헥스-마녀왕국","자막","17:40","19:39",330,333],["4DX관","호프","ULTRA 4DX","11:50","14:36",124,128],["4DX관","호프","ULTRA 4DX","15:10","17:56",126,128],["4DX관","호프","ULTRA 4DX","18:30","21:16",128,128],["4DX관","호프","ULTRA 4DX","21:50","24:36",128,128]],"CGV 센텀시티|2026-12-03":[["4관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","10:50","12:41",160,169],["4관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","15:20","17:11",165,169],["4관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","17:35","19:26",169,169],["4관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","19:50","21:41",156,169],["4관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","22:05","23:56",167,169],["4관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","자막","13:05","14:56",164,169],["6관","극장판 치이카와-인어 섬의 비밀","자막","11:20","13:09",332,333],["6관","극장판 치이카와-인어 섬의 비밀","자막","18:10","19:59",333,333],["IMAX관","듄-파트 2 특별판","IMAX LASER","10:30","13:35",350,422],["IMAX관","듄-파트 2 특별판","IMAX LASER","16:50","19:55",336,422],["IMAX관","듄-파트 2 특별판","IMAX LASER","20:15","23:20",331,422],["7관 리클라이너","러브 와이파이 궁","","14:15","16:14",70,93],["7관 리클라이너","러브 와이파이 궁","","16:40","18:39",93,93],["7관 리클라이너","서울의 밤","","12:30","13:52",87,93],["템퍼 시네마 CINE de CHEF","슬픈 열대","","19:50","21:42",30,30],["스트레스리스 시네마 CINE de CHEF","슬픈 열대","","12:30","14:22",60,60],["5관","슬픈 열대","","10:50","12:47",278,278],["5관","슬픈 열대","","13:10","15:07",270,278],["5관","슬픈 열대","","15:30","17:27",276,278],["5관","슬픈 열대","","20:10","22:07",275,278],["5관","슬픈 열대","","22:30","24:27",278,278],["7관 리클라이너","완벽한 초대","","19:10","21:07",93,93],["7관 리클라이너","완벽한 초대","","21:30","23:27",93,93],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","10:00","12:34",121,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","12:55","15:29",122,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","16:00","18:34",124,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","18:55","21:29",120,124],["2관 SCREENX 리클라이너","임영웅│아임 히어로 더 스타디움 2","SCREENX","21:50","24:24",124,124],["IMAX관","임영웅│아임 히어로 더 스타디움 2","IMAX LASER","13:55","16:29",408,422],["4DX관","폭설","4DX","11:00","12:39",128,128],["템퍼 시네마 CINE de CHEF","폭설","","10:40","12:14",30,30],["템퍼 시네마 CINE de CHEF","폭설","","13:20","14:54",30,30],["스트레스리스 시네마 CINE de CHEF","폭설","","18:40","20:14",60,60],["스트레스리스 시네마 CINE de CHEF","폭설","","20:50","22:24",60,60],["7관 리클라이너","폭설","","10:10","11:49",92,93],["3관 리클라이너","폭설","","12:10","13:49",140,142],["6관","폭설","","15:50","17:29",331,333],["3관 리클라이너","폭설","","17:40","19:19",141,142],["3관 리클라이너","폭설","","19:40","21:19",140,142],["6관","폭설","","20:30","22:09",333,333],["3관 리클라이너","폭설","","21:40","23:19",142,142],["6관","폭설","","22:30","24:09",333,333],["3관 리클라이너","폴2-데드포인트","","10:00","11:48",142,142],["템퍼 시네마 CINE de CHEF","헝거게임 50번째 추첨의 날","","16:10","18:53",30,30],["스트레스리스 시네마 CINE de CHEF","헥스-마녀왕국","자막","10:00","11:54",60,60],["6관","헥스-마녀왕국","자막","13:30","15:29",333,333],["5관","헥스-마녀왕국","자막","17:50","19:49",276,278],["4DX관","호프","ULTRA 4DX","13:20","16:06",128,128],["4DX관","호프","ULTRA 4DX","16:30","19:16",127,128],["4DX관","호프","ULTRA 4DX","20:00","22:46",127,128]],"CGV 서면삼정타워|2026-12-02":[["4관 greencore관","극장판 치이카와-인어 섬의 비밀","자막","11:45","13:34",131,142],["4관 greencore관","극장판 치이카와-인어 섬의 비밀","자막","16:30","18:19",137,142],["4관 greencore관","극장판 치이카와-인어 섬의 비밀","자막","21:15","23:04",139,142],["3관","라라랜드","","15:40","17:58",165,176],["3관","라라랜드","","20:35","22:53",171,176],["4관 greencore관","머지않아, 이별입니다","","13:55","16:10",128,142],["4관 greencore관","머지않아, 이별입니다","","18:40","20:55",120,142],["7관 리클라이너","슬픈 열대","","10:45","12:42",113,124],["7관 리클라이너","슬픈 열대","","13:00","14:57",105,124],["7관 리클라이너","슬픈 열대","","15:15","17:12",108,124],["7관 리클라이너","슬픈 열대","","17:30","19:27",111,124],["7관 리클라이너","슬픈 열대","","19:45","21:42",103,124],["7관 리클라이너","슬픈 열대","","22:00","23:57",111,124],["6관 리클라이너","폭설","","10:00","11:39",113,124],["8관 리클라이너","폭설","","10:30","12:09",108,116],["5관 리클라이너","폭설","","11:00","12:39",109,116],["1관 리클라이너","폭설","","11:30","13:09",149,159],["6관 리클라이너","폭설","","12:00","13:39",113,124],["8관 리클라이너","폭설","","12:30","14:09",108,116],["5관 리클라이너","폭설","","13:00","14:39",110,116],["1관 리클라이너","폭설","","13:30","15:09",151,159],["6관 리클라이너","폭설","","14:00","15:39",111,124],["8관 리클라이너","폭설","","14:30","16:09",106,116],["5관 리클라이너","폭설","","15:00","16:39",103,116],["1관 리클라이너","폭설","","15:30","17:09",150,159],["6관 리클라이너","폭설","","16:00","17:39",113,124],["8관 리클라이너","폭설","","16:30","18:09",108,116],["5관 리클라이너","폭설","","17:00","18:39",108,116],["1관 리클라이너","폭설","","17:30","19:09",149,159],["6관 리클라이너","폭설","","18:00","19:39",113,124],["8관 리클라이너","폭설","","18:30","20:09",106,116],["5관 리클라이너","폭설","","19:00","20:39",108,116],["1관 리클라이너","폭설","","19:30","21:09",142,159],["6관 리클라이너","폭설","","20:00","21:39",109,124],["8관 리클라이너","폭설","","20:30","22:09",108,116],["5관 리클라이너","폭설","","21:00","22:39",109,116],["1관 리클라이너","폭설","","21:30","23:09",151,159],["6관 리클라이너","폭설","","22:00","23:39",113,124],["2관","폴2-데드포인트","","11:25","13:13",173,176],["2관","폴2-데드포인트","","13:30","15:18",173,176],["2관","폴2-데드포인트","","21:45","23:33",173,176],["2관","헝거게임 50번째 추첨의 날","","15:35","18:23",171,176],["2관","헝거게임 50번째 추첨의 날","","18:40","21:28",169,176],["3관","헥스-마녀왕국","자막","11:00","12:59",173,176],["3관","헥스-마녀왕국","자막","13:20","15:19",172,176],["3관","헥스-마녀왕국","자막","18:15","20:14",173,176]],"CGV 서면삼정타워|2026-12-03":[["5관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","10:30","12:21",106,116],["6관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","11:35","13:26",113,124],["5관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","12:40","14:31",108,116],["6관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","13:45","15:36",113,124],["5관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","14:50","16:41",96,116],["6관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","15:55","17:46",111,124],["5관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","17:00","18:51",91,116],["6관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","18:05","19:56",113,124],["5관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","19:10","21:01",78,116],["6관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","20:15","22:06",111,124],["5관 리클라이너","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","21:20","23:11",104,116],["4관 greencore관","극장판 치이카와-인어 섬의 비밀","자막","11:45","13:34",138,142],["4관 greencore관","극장판 치이카와-인어 섬의 비밀","자막","16:30","18:19",139,142],["4관 greencore관","극장판 치이카와-인어 섬의 비밀","자막","21:15","23:04",138,142],["2관","라라랜드","","16:55","19:13",173,176],["4관 greencore관","머지않아, 이별입니다","","13:55","16:10",138,142],["4관 greencore관","머지않아, 이별입니다","","18:40","20:55",137,142],["2관","머지않아, 이별입니다","","19:30","21:45",173,176],["3관","슬픈 열대","","15:50","17:47",167,176],["3관","슬픈 열대","","20:25","22:22",171,176],["1관 리클라이너","폭설","","10:00","11:39",151,159],["1관 리클라이너","폭설","","12:00","13:39",151,159],["7관 리클라이너","폭설","","12:40","14:19",114,124],["8관 리클라이너","폭설","","13:20","14:59",108,116],["1관 리클라이너","폭설","","14:00","15:39",148,159],["7관 리클라이너","폭설","","14:40","16:19",114,124],["8관 리클라이너","폭설","","15:20","16:59",107,116],["1관 리클라이너","폭설","","16:00","17:39",151,159],["7관 리클라이너","폭설","","16:40","18:19",114,124],["8관 리클라이너","폭설","","17:20","18:59",108,116],["1관 리클라이너","폭설","","18:00","19:39",150,159],["7관 리클라이너","폭설","","18:40","20:19",114,124],["8관 리클라이너","폭설","","19:20","20:59",107,116],["1관 리클라이너","폭설","","20:00","21:39",149,159],["7관 리클라이너","폭설","","20:40","22:19",110,124],["8관 리클라이너","폭설","","21:20","22:59",105,116],["1관 리클라이너","폭설","","22:00","23:39",151,159],["2관","폴2-데드포인트","","11:45","13:33",172,176],["2관","폴2-데드포인트","","22:00","23:48",173,176],["2관","헝거게임 50번째 추첨의 날","","13:50","16:38",173,176],["3관","헥스-마녀왕국","자막","11:00","12:59",173,176],["3관","헥스-마녀왕국","자막","18:05","20:04",173,176]],"CGV 서면|2026-12-02":[["ART2관","고래의 바다","","20:00","21:41",42,48],["7관","극장판 진격의 거인-자유의 날개","자막","11:10","13:21",160,166],["4관","극장판 치이카와-인어 섬의 비밀","자막","10:00","11:49",225,237],["9관","극장판 치이카와-인어 섬의 비밀","자막","17:20","19:09",233,237],["7관","내일의 민재","","16:35","18:24",165,166],["7관","내일의 민재","","21:25","23:14",166,166],["임권택관 ART1관","더 랍스터","","20:35","22:43",93,94],["IMAX관","듄-파트 2 특별판","IMAX","10:00","13:05",296,358],["IMAX관","듄-파트 2 특별판","IMAX","16:20","19:25",329,358],["IMAX관","듄-파트 2 특별판","IMAX","19:45","22:50",310,358],["3관 BUSINESS","러브 와이파이 궁","","12:45","14:44",141,165],["8관","러브 와이파이 궁","","17:00","18:59",143,166],["8관","러브 와이파이 궁","","19:20","21:19",152,166],["ART2관","마른 잎","","11:00","14:16",38,48],["8관","머지않아, 이별입니다","","11:30","13:45",124,166],["8관","머지않아, 이별입니다","","21:40","23:55",149,166],["3관 BUSINESS","박쥐","","17:30","19:53",135,165],["7관","베헤모스!","","13:55","16:12",160,166],["7관","베헤모스!","","18:45","21:02",166,166],["4관","베헤모스!","","20:45","23:02",236,237],["ART2관","스윙걸즈","","14:40","16:33",40,48],["9관","슬픈 열대","","10:20","12:17",237,237],["9관","슬픈 열대","","12:40","14:37",220,237],["9관","슬픈 열대","","15:00","16:57",228,237],["9관","슬픈 열대","","19:40","21:37",234,237],["9관","슬픈 열대","","22:00","23:57",237,237],["6관","연지구 디 오리지널 4K","","14:00","15:47",161,166],["2관","연지구 디 오리지널 4K","","19:50","21:37",168,171],["임권택관 ART1관","와일드 호스 나인","","10:30","12:36",89,94],["임권택관 ART1관","완벽한 초대","","15:15","17:12",80,94],["2관","완벽한 초대","","11:20","13:17",158,171],["6관","완벽한 초대","","21:10","23:07",165,166],["ART2관","유레카","","16:55","19:32",36,48],["임권택관 ART1관","인사이드 르윈","","13:00","14:55",1,94],["3관 BUSINESS","인사이드 르윈","","15:10","17:05",143,165],["4관","인사이드 르윈","","18:30","20:25",223,237],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","11:10","13:44",329,340],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","14:15","16:49",340,340],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","17:10","19:44",338,340],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","20:05","22:39",340,340],["IMAX관","임영웅│아임 히어로 더 스타디움 2","IMAX","13:25","15:59",345,358],["6관","전자오락수호대","","18:50","20:50",2,166],["3관 BUSINESS","토니 에드만","","20:10","23:02",151,165],["임권택관 ART1관","패러렐 테일즈-데칼로그","","17:40","20:11",49,94],["8관","패러렐 테일즈-데칼로그","","14:05","16:36",90,166],["4DX관","폭설","4DX","10:10","11:49",131,132],["2관","폭설","","13:40","15:19",170,171],["4관","폭설","","14:30","16:09",236,237],["2관","폭설","","15:40","17:19",171,171],["4관","폭설","","16:30","18:09",237,237],["2관","폭설","","17:50","19:29",171,171],["2관","폭설","","22:00","23:39",169,171],["4관","폴2-데드포인트","","12:20","14:08",237,237],["6관","헝거게임 50번째 추첨의 날","","10:50","13:38",166,166],["3관 BUSINESS","헥스-마녀왕국","자막","10:25","12:24",160,165],["6관","헥스-마녀왕국","자막","16:30","18:29",166,166],["4DX관","호프","4DX","12:10","14:56",132,132],["4DX관","호프","4DX","15:30","18:16",132,132],["4DX관","호프","4DX","18:40","21:26",131,132],["4DX관","호프","4DX","21:50","24:36",132,132]],"CGV 서면|2026-12-03":[["ART2관","고래의 바다","","16:30","18:11",44,48],["7관","극장판 진격의 거인-자유의 날개","자막","11:10","13:21",136,166],["2관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","자막","10:20","12:11",169,171],["2관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","자막","14:55","16:46",171,171],["2관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","12:35","14:26",171,171],["2관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","17:15","19:06",168,171],["2관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","19:30","21:21",167,171],["2관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","21:45","23:36",171,171],["9관","극장판 치이카와-인어 섬의 비밀","자막","10:20","12:09",237,237],["9관","극장판 치이카와-인어 섬의 비밀","자막","17:10","18:59",237,237],["8관","내일의 민재","","10:40","12:29",158,166],["임권택관 ART1관","더 랍스터","","11:20","13:28",94,94],["IMAX관","듄-파트 2 특별판","IMAX","10:00","13:05",345,358],["IMAX관","듄-파트 2 특별판","IMAX","16:20","19:25",340,358],["IMAX관","듄-파트 2 특별판","IMAX","19:45","22:50",339,358],["3관 BUSINESS","러브 와이파이 궁","","12:45","14:44",155,165],["8관","러브 와이파이 궁","","15:40","17:39",141,166],["8관","러브 와이파이 궁","","18:00","19:59",150,166],["ART2관","레이오버 호텔","","10:45","12:37",42,48],["ART2관","마른 잎","","18:50","22:06",39,48],["4관","머지않아, 이별입니다","","13:00","15:15",216,237],["7관","머지않아, 이별입니다","","16:35","18:50",156,166],["8관","머지않아, 이별입니다","","20:20","22:35",147,166],["3관 BUSINESS","미치광이 피에로","","20:40","22:41",149,165],["7관","베헤모스!","","13:55","16:12",164,166],["7관","베헤모스!","","21:30","23:47",165,166],["9관","슬픈 열대","","12:30","14:27",236,237],["9관","슬픈 열대","","14:50","16:47",235,237],["9관","슬픈 열대","","19:20","21:17",230,237],["9관","슬픈 열대","","21:40","23:37",234,237],["7관","연지구 디 오리지널 4K","","19:10","20:57",165,166],["임권택관 ART1관","완벽한 초대","","13:50","15:47",88,94],["ART2관","유레카","","13:15","15:52",38,48],["임권택관 ART1관","인사이드 르윈","","16:10","18:05",65,94],["임권택관 ART1관","인사이드 르윈","","21:20","23:15",84,94],["3관 BUSINESS","인사이드 르윈","","15:10","17:05",151,165],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","11:30","14:04",337,340],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","14:25","16:59",337,340],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","17:20","19:54",340,340],["SCREENX관","임영웅│아임 히어로 더 스타디움 2","SCREENX","20:15","22:49",340,340],["IMAX관","임영웅│아임 히어로 더 스타디움 2","IMAX","13:25","15:59",353,358],["3관 BUSINESS","토니 에드만","","17:30","20:22",152,165],["임권택관 ART1관","패러렐 테일즈-데칼로그","","18:25","20:56",42,94],["8관","패러렐 테일즈-데칼로그","","12:50","15:21",110,166],["4DX관","폭설","4DX","10:10","11:49",130,132],["4관","폭설","","11:00","12:39",237,237],["4관","폭설","","15:50","17:29",237,237],["4관","폭설","","17:50","19:29",237,237],["4관","폭설","","19:55","21:34",235,237],["4관","폭설","","22:00","23:39",237,237],["6관","폴2-데드포인트","","14:00","15:48",166,166],["6관","헝거게임 50번째 추첨의 날","","10:50","13:38",165,166],["3관 BUSINESS","헥스-마녀왕국","자막","10:10","12:09",164,165],["4DX관","호프","4DX","12:10","14:56",132,132],["4DX관","호프","4DX","15:30","18:16",132,132],["4DX관","호프","4DX","18:40","21:26",130,132],["4DX관","호프","4DX","21:50","24:36",132,132]],"CGV 대연|2026-12-02":[["6관","극장판 치이카와-인어 섬의 비밀","자막","15:20","17:09",121,122],["6관","극장판 치이카와-인어 섬의 비밀","자막","20:00","21:49",122,122],["6관","극장판 치이카와-인어 섬의 비밀","더빙","17:40","19:29",121,122],["3관","내일의 민재","","14:00","15:49",135,135],["3관","내일의 민재","","18:45","20:34",135,135],["4관","러브 와이파이 궁","","14:00","15:59",128,136],["4관","러브 와이파이 궁","","16:20","18:19",135,136],["4관","러브 와이파이 궁","","18:40","20:39",132,136],["4관","러브 와이파이 궁","","21:00","22:59",136,136],["3관","머지않아, 이별입니다","","16:10","18:25",124,135],["3관","머지않아, 이별입니다","","21:00","23:15",133,135],["8관","슬픈 열대","","13:00","14:57",131,136],["8관","슬픈 열대","","15:20","17:17",135,136],["8관","슬픈 열대","","17:40","19:37",135,136],["8관","슬픈 열대","","20:00","21:57",134,136],["2관","최종면접","","14:00","15:57",122,122],["5관","폭설","","13:00","14:39",279,279],["1관","폭설","","14:00","15:39",107,107],["5관","폭설","","15:20","16:59",279,279],["1관","폭설","","16:20","17:59",107,107],["5관","폭설","","17:40","19:19",279,279],["1관","폭설","","18:40","20:19",107,107],["5관","폭설","","20:00","21:39",278,279],["1관","폭설","","21:00","22:39",107,107],["6관","폴2-데드포인트","","13:00","14:48",122,122],["2관","폴2-데드포인트","","16:20","18:08",122,122],["2관","헝거게임 50번째 추첨의 날","","18:40","21:28",121,122],["7관","헥스-마녀왕국","자막","13:00","14:59",134,134],["7관","헥스-마녀왕국","자막","17:40","19:39",134,134],["7관","헥스-마녀왕국","자막","20:00","21:59",134,134],["7관","헥스-마녀왕국","더빙","15:20","17:19",134,134]],"CGV 대연|2026-12-03":[["8관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","13:00","14:51",136,136],["4관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","14:00","15:51",128,136],["4관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","16:20","18:11",136,136],["4관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","18:40","20:31",131,136],["4관","극장판 짱구는 못말려-기기괴괴! 나의 요괴 바캉스","더빙","21:00","22:51",136,136],["6관","극장판 치이카와-인어 섬의 비밀","자막","15:20","17:09",122,122],["6관","극장판 치이카와-인어 섬의 비밀","자막","20:00","21:49",122,122],["6관","극장판 치이카와-인어 섬의 비밀","더빙","17:40","19:29",122,122],["3관","내일의 민재","","14:00","15:49",135,135],["3관","내일의 민재","","18:45","20:34",135,135],["1관","러브 와이파이 궁","","14:00","15:59",104,107],["1관","러브 와이파이 궁","","16:20","18:19",104,107],["1관","러브 와이파이 궁","","18:40","20:39",105,107],["1관","러브 와이파이 궁","","21:00","22:59",104,107],["3관","머지않아, 이별입니다","","16:10","18:25",134,135],["3관","머지않아, 이별입니다","","21:00","23:15",133,135],["8관","슬픈 열대","","15:20","17:17",131,136],["8관","슬픈 열대","","17:40","19:37",133,136],["8관","슬픈 열대","","20:00","21:57",130,136],["2관","최종면접","","14:00","15:57",122,122],["5관","폭설","","13:00","14:39",279,279],["5관","폭설","","15:20","16:59",275,279],["5관","폭설","","17:40","19:19",279,279],["5관","폭설","","20:00","21:39",277,279],["6관","폴2-데드포인트","","13:00","14:48",122,122],["2관","폴2-데드포인트","","16:20","18:08",122,122],["2관","헝거게임 50번째 추첨의 날","","18:40","21:28",122,122],["7관","헥스-마녀왕국","자막","13:00","14:59",134,134],["7관","헥스-마녀왕국","자막","17:40","19:39",134,134],["7관","헥스-마녀왕국","자막","20:00","21:59",134,134],["7관","헥스-마녀왕국","더빙","15:20","17:19",134,134]]}).forEach(([k, v]) => { const [th, d] = k.split('|'); (CX_REAL[th] = CX_REAL[th] || {})[d] = v; });
+  // 시간표 영화 제목 → 사이트 영화 찾기 (없으면 제목만 있는 영화로 보여 줘요)
+  const CX_EXTRA = {};
+  const titleKey = (s) => String(s || '').replace(/[\s:·\-│|〈〉<>!?,.]/g, '').replace(/^극장판/, '').toLowerCase();
+  const CX_POSTER = { '거짓말-4K 무삭제 완전판': 'images/cx/45043.jpg', '고래의 바다': 'images/cx/1706662.jpg', '극장판 진격의 거인-자유의 날개': 'images/cx/330081.jpg', '내일의 민재': 'images/cx/1384112.jpg', '눈 내리는 여름, 너에게': 'images/cx/1756431.jpg', '더 랍스터': 'images/cx/254320.jpg', '듄-파트 2 특별판': 'images/cx/693134.jpg', '라라랜드': 'images/cx/313369.jpg', '러브 와이파이 궁': 'images/cx/1802305.jpg', '레이오버 호텔': 'images/cx/1454819.jpg', '로미오와 줄리엣': 'images/cx/454.jpg', '마른 잎': 'images/cx/1057888.jpg', '머지않아, 이별입니다': 'images/cx/1559123.jpg', '명탐정 코난-하이웨이의 타천사': 'images/cx/1545621.jpg', '미치광이 피에로': 'images/cx/2786.jpg', '박쥐': 'images/cx/22536.jpg', '서울의 밤': 'images/cx/1600554.jpg', '스윙걸즈': 'images/cx/36592.jpg', '아름다운 초저녁달': 'images/cx/1410955.jpg', '연지구 디 오리지널 4K': 'images/cx/68883.jpg', '완벽한 집': 'images/cx/1535897.jpg', '원스': 'images/cx/5723.jpg', '유레카': 'images/cx/38047.jpg', '인사이드 르윈': 'images/cx/86829.jpg', '임영웅│아임 히어로 더 스타디움 2': 'images/cx/1809304.jpg', '전자오락수호대': 'images/cx/1688392.jpg', '토니 에드만': 'images/cx/374475.jpg', '패러렐 테일즈-데칼로그': 'images/cx/1157869.jpg', '포킴스-네 남자의 이야기': 'images/cx/1812380.jpg', '호프': 'images/cx/1058424.jpg' };
+  function cxMovieFor(title, all) {
+    const k = titleKey(title);
+    const hit = all.find(m => titleKey(m.title) === k) || all.find(m => { const t = titleKey(m.title); return t.length >= 3 && k.length >= 3 && (t.includes(k) || k.includes(t)); });
+    if (hit) return hit;
+    const id = 'cgv' + [...k].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7).toString(36);
+    return CX_EXTRA[id] || (CX_EXTRA[id] = { id, title, en: '', rel: 0, c: palette(id), extra: true, ...(CX_POSTER[title] ? { poster: CX_POSTER[title] } : {}) });
+  }
+  const cxFind = (id) => findMovie(id) || CX_EXTRA[id] || null;
+  const scrOrder = (s) => { const n = parseInt(s, 10); return isNaN(n) ? 100 + String(s).charCodeAt(0) : n; };
+  const CX_SCREENS = { 'CGV 대연': 8, 'CGV 서면': 10, 'CGV 서면삼정타워': 9, 'CGV 센텀시티': 10, 'CGV 해운대': 7, 'CGV 남포': 7, 'CGV 동래': 6, 'CGV 아시아드': 8, 'CGV 하단아트몰링': 8, 'CGV 화명': 7 };
+  const CX_AREA = { 'CGV 대연': '남구', 'CGV 서면': '부산진구', 'CGV 서면삼정타워': '부산진구', 'CGV 센텀시티': '해운대구', 'CGV 해운대': '해운대구', 'CGV 남포': '중구', 'CGV 동래': '동래구', 'CGV 아시아드': '연제구', 'CGV 하단아트몰링': '사하구', 'CGV 화명': '북구' };
+  const hhmm = (x) => `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`;
+  function cxShows() { const out = []; reviewDocs.forEach(doc => Object.entries(doc.cx || {}).forEach(([k, v]) => { if (v && v.t === 's' && v.mv) out.push({ ...v, key: k, uid: doc.uid }); })); return out; }
+  function cxSchedule(th, d, all) {
+    const realDay = (CX_REAL[th] || {})[d];
+    if (realDay) {   // 실제 시간표
+      const map = {};
+      realDay.forEach(([scr, title, tag, st, en, left, total]) => {
+        const m = cxMovieFor(title, all); const k = scr + '|' + m.id + '|' + tag;
+        const row = map[k] || (map[k] = { scr, m, tag, times: [], seats: {}, custom: false, real: true });
+        if (!row.times.includes(st)) row.times.push(st); row.seats[st] = [left, total];
+      });
+      const rows = Object.values(map);
+      cxShows().filter(s => s.th === th && s.d === d).forEach(s => { const m = all.find(x => x.id === s.mv); if (!m) return; let row = rows.find(x => x.custom && x.scr === s.scr && x.m.id === m.id); if (!row) { row = { scr: s.scr, m, times: [], custom: true }; rows.push(row); } if (!row.times.includes(s.tm)) row.times.push(s.tm); });
+      rows.forEach(x => x.times.sort());
+      return rows.sort((a, b) => (b.custom - a.custom) || scrOrder(a.scr) - scrOrder(b.scr) || a.scr.localeCompare(b.scr) || a.m.title.localeCompare(b.m.title));
+    }
+    const r = seeded(th + '|' + d);
+    const nowM = all.filter(m => m.rel <= 0).sort((a, b) => popScore(b) - popScore(a) || b.rel - a.rel);
+    const rows = [];
+    if (nowM.length) {
+      const n = CX_SCREENS[th] || 7;
+      for (let i = 0; i < n; i++) {
+        const m = nowM[i < Math.min(3, nowM.length) ? i : Math.floor(r() * nowM.length)];   // 인기작은 여러 관에서 상영
+        const step = Math.ceil(((+m.run || 110) + 20) / 10) * 10;   // 상영 시간 + 정리 시간
+        const times = []; for (let t = 9 * 60 + Math.floor(r() * 10) * 10; t <= 23 * 60 + 40; t += step) times.push(hhmm(t));
+        rows.push({ scr: `${i + 1}관`, m, times, custom: false });
+      }
+    }
+    cxShows().filter(s => s.th === th && s.d === d).forEach(s => {   // 직접 추가한 회차
+      const m = all.find(x => x.id === s.mv); if (!m) return;
+      let row = rows.find(x => x.custom && x.scr === s.scr && x.m.id === m.id);
+      if (!row) { row = { scr: s.scr, m, times: [], custom: true }; rows.push(row); }
+      if (!row.times.includes(s.tm)) row.times.push(s.tm);
+    });
+    rows.forEach(x => x.times.sort());
+    return rows.sort((a, b) => (b.custom - a.custom) || (parseInt(a.scr) - parseInt(b.scr)));
+  }
+  function pageCxList(all) {
+    const { waits, drops } = cxAll();
+    const live = drops.filter(dropLive).sort((a, b) => b.at - a.at);
+    const lw = waits.filter(cxLive);
+    const mine = lw.filter(w => w.uid === myId);
+    const myDrops = live.filter(d => d.uid === myId);   // 내가 올린 취소표 (취소표 내놓기)
+    const myN = mine.length + myDrops.length;
+    const pth = cxUI.pth;
+    if (!cxUI.d) cxUI.d = ymd(new Date());
+    const thStat = (th) => ({ n: new Set(lw.filter(w => w.th === th).map(w => w.uid)).size, d: live.filter(x => x.th === th).length });
+    const head = `<div class="cx-head cx-sum"><div class="cx-head-top"><b>🧍 지금 <span class="cx-n">${new Set(lw.map(w => w.uid)).size}</span>명이 취소표를 기다리고 있어요</b><button type="button" class="cx-cancel-all" data-cx-cancel-all${myN ? '' : ' disabled title="설정한 취소표가 없어요"'}>🔕 내 취소표 설정 취소${myN ? ` <span>${myN}</span>` : ''}</button></div><span class="muted">${live.length ? `🎟️ 방금 나온 취소표 ${live.length}장 · 30분 동안 보여요` : '극장 → 회차를 고르고 원하는 구역을 정하면, 그 자리가 나왔을 때 바로 알려 드려요.'}</span></div>
+      ${live.length ? `<div class="cx-drops">${live.map(d => `<div class="cx-drop"><span class="cx-new">🎟️ 취소표</span><b>${esc(d.title || '')}</b><span>${esc(d.th)} · ${fmtMD(d.d)} ${esc(d.tm)} · ${esc(dropLabel(d))}</span><span class="muted">${agoText(d.at)}</span>${d.uid === myId ? `<button type="button" class="cx-drop-del" data-cx-del2="${esc(d.key)}" title="내가 올린 취소표를 내려요">취소표 취소</button>` : ''}<a class="link" href="https://www.cgv.co.kr/ticket/" target="_blank" rel="noopener">CGV에서 잡기 ↗</a></div>`).join('')}</div>` : ''}
+      ${mine.length ? `<div class="cx-mine"><span class="muted">내가 기다리는 회차</span>${mine.map(w => `<span class="cx-chip">${esc(w.title || '')} · ${esc(w.th)} ${fmtMD(w.d)} ${esc(w.tm)} · ${esc(waitLabel(w))}<button type="button" data-cx-del2="${esc(w.key)}" title="그만 기다리기" aria-label="그만 기다리기">✕</button></span>`).join('')}</div>` : ''}`;
+    // ① 극장
+    const step1 = `<div class="group-label cx-step"><span>① 극장 고르기</span><span>부산 CGV</span></div>
+      <div class="cx-theaters${pth ? ' picked' : ''}">${CX_THEATERS.map(th => { const st = thStat(th); return `<button type="button" class="cx-th${pth === th ? ' on' : ''}" data-cx-th-pick="${esc(th)}"><b>${esc(th.replace('CGV ', ''))}</b>${st.n || st.d ? `<span class="cx-th-n">${st.d ? `🎟️ ${st.d}` : ''}${st.d && st.n ? ' · ' : ''}${st.n ? `🧍 ${st.n}` : ''}</span>` : ''}</button>`; }).join('')}</div>`;
+    if (!pth) return listIntro('취소표 줍기', '매진된 회차의 취소표를 함께 기다려요. 먼저 극장을 골라 주세요.', null) + subNav('movies-cx') + `<div class="list-gap"></div>` + head + step1;
+    // ② 상영관별 영화 · 시간
+    const days = [0, 1, 2].map(k => { const dt = addDays(new Date(), k); return { d: ymd(dt), label: k === 0 ? '오늘' : k === 1 ? '내일' : '모레', md: `${dt.getMonth() + 1}/${dt.getDate()}`, wd: '일월화수목금토'[dt.getDay()] }; });
+    const rows = cxSchedule(pth, cxUI.d, all);
+    const isReal = !!(CX_REAL[pth] || {})[cxUI.d];
+    const chip = (m, scr, tm, row) => {
+      const st = row && row.seats && row.seats[tm];
+      const past = !cxLive({ d: cxUI.d, tm });
+      const nw = new Set(lw.filter(w => w.mv === m.id && w.th === pth && w.d === cxUI.d && w.tm === tm).map(w => w.uid)).size;
+      const nd = live.filter(x => x.mv === m.id && x.th === pth && x.d === cxUI.d && x.tm === tm).length;
+      const on = cxUI.mv === m.id && cxUI.tm === tm && cxUI.scr === scr && cxUI.th === pth;
+      return `<button type="button" class="cx-tm${on ? ' on' : ''}${nd ? ' drop' : ''}" data-cx-show="${esc(m.id)}|${esc(scr)}|${esc(tm)}" data-cx-total="${st ? st[1] : ''}" ${past ? 'disabled' : ''}><b>${esc(tm)}</b>${st ? `<small>${st[0]}/${st[1]}석</small>` : ''}${nd ? `<span>🎟️ ${nd}</span>` : nw ? `<span>🧍 ${nw}</span>` : ''}</button>`;
+    };
+    const step2 = `<div class="group-label cx-step" id="cx-step2"><span>② ${esc(pth)} · 상영관과 시간 고르기</span><span>${isReal ? `✅ 실제 시간표 · ${CX_REAL_NOTE}` : '예시 시간표'}</span></div>
+      <div class="cx-days">${days.map(x => `<button type="button" class="tag-btn" data-cx-day="${x.d}" aria-pressed="${cxUI.d === x.d}">${x.label} ${x.md} (${x.wd})${(CX_REAL[pth] || {})[x.d] ? ' ✅' : ''}</button>`).join('')}</div>
+      <div class="cx-sched">${rows.length ? rows.map(x => `<div class="cx-scr${x.custom ? ' custom' : ''}"><div class="cx-scr-h"><span class="cx-scr-n">${esc(x.scr)}</span>${frame(x.m, 'poster', 1)}<div><b>${esc(x.m.title)}</b><span class="muted">${[x.tag, x.m.rate ? rateLabel(x.m.rate) : '', x.m.run ? x.m.run + '분' : '', x.custom ? '직접 추가한 회차' : ''].filter(Boolean).map(esc).join(' · ')}</span></div></div><div class="cx-times">${x.times.map(tm => chip(x.m, x.scr, tm, x)).join('')}</div></div>`).join('') : '<div class="note">상영 중인 영화가 없어요.</div>'}</div>
+      <details class="cx-add"><summary>＋ 실제 회차 직접 추가하기 <span class="muted">CGV 앱에서 본 회차가 위에 없으면 넣어 주세요</span></summary>
+        <div class="cx-add-f"><label><span>영화</span><select id="cxa-mv">${all.filter(m => m.rel <= 0).map(m => `<option value="${esc(m.id)}">${esc(m.title)}</option>`).join('')}</select></label>
+          <label><span>상영관</span><input type="text" id="cxa-scr" maxlength="10" placeholder="예: 3관"></label>
+          <label><span>시간</span><input type="time" id="cxa-tm"></label>
+          <button type="button" class="submit" data-cx-addshow>추가</button></div></details>
+      <div class="hint cx-note">${isReal ? `✅ ${CX_REAL_NOTE}한 실제 시간표예요. 좌석 수는 <b>남은 좌석 / 전체 좌석</b>이고 확인한 시점 기준이라, 지금은 다를 수 있어요.` : '⚠️ 이 날짜는 실제 시간표가 없어서 상영 중인 영화로 만든 <b>예시 시간표</b>예요. 매진 여부와 정확한 시간은 CGV 앱에서 확인해 주세요.'}</div>`;
+    // ③ 구역 · 인원
+    const m = cxUI.mv && cxUI.th === pth ? cxFind(cxUI.mv) : null;
+    const step3 = m && cxUI.tm ? `<div class="group-label cx-step" id="cx-step3"><span>③ 구역 · 인원 정하고 기다리기</span><span>🎟️</span></div><div id="cx-box">${cxBoxHTML(m, { fixed: true })}</div>` : '';
+    return listIntro('취소표 줍기', '매진된 회차의 취소표를 함께 기다려요. 극장 → 상영관과 시간 → 구역 순서로 골라 주세요.', null) + subNav('movies-cx') + `<div class="list-gap"></div>` + head + step1 + step2 + step3;
+  }
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-goto-cx], [data-cxcol] a[href^="#movie-"]')) scrollTarget = 'cx-sec';
+    const del = e.target.closest('[data-cx-del2]'); if (del) await cxDel(del.dataset.cxDel2);
+    if (e.target.closest('[data-cx-cancel-all]')) await cxDelAll();
+  }, true);
+  document.addEventListener('click', async (e) => {
+    const r = currentRoute(); if (!(r.view === 'list' && r.kind === 'movies-cx')) return;
+    let b;
+    if ((b = e.target.closest('[data-cx-th-pick]'))) { const rd = Object.keys(CX_REAL[b.dataset.cxThPick] || {}).sort().find(x => x >= ymd(new Date())); Object.assign(cxUI, { pth: b.dataset.cxThPick, mv: null, tm: '', scr: '', sel: [], msg: '' }, rd ? { d: rd } : {}); rerenderKeep(); setTimeout(() => $('cx-step2')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); return; }
+    if ((b = e.target.closest('[data-cx-day]'))) { Object.assign(cxUI, { d: b.dataset.cxDay, mv: null, tm: '', scr: '', sel: [] }); rerenderKeep(); return; }
+    if ((b = e.target.closest('[data-cx-show]'))) { const [mv, scr, tm] = b.dataset.cxShow.split('|'); Object.assign(cxUI, { mv, scr, tm, th: cxUI.pth, sel: [], msg: '', total: +b.dataset.cxTotal || 0 }); { const avail = cxAvailZones(); cxUI.zs = cxUI.zs.filter(z => avail.includes(z)); if (!cxUI.zs.length) cxUI.zs = [avail.includes('m-c') ? 'm-c' : avail[Math.floor(avail.length / 2)]]; if (!avail.includes(cxUI.gz)) cxUI.gz = cxUI.zs[0]; } rerenderKeep(); setTimeout(() => $('cx-step3')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); return; }
+    if (e.target.closest('[data-cx-addshow]')) {
+      const mv = $('cxa-mv')?.value, scr = ($('cxa-scr')?.value || '').trim().slice(0, 10), tm = $('cxa-tm')?.value;
+      if (!mv || !scr || !tm) { toast('영화 · 상영관 · 시간을 모두 넣어 주세요'); return; }
+      if (!(myId && canWrite && storeState === 'ready')) { toast('로그인하면 회차를 추가할 수 있어요'); return; }
+      const cx = cxClean({ ...(myDoc().cx || {}) });
+      cx['s' + Date.now().toString(36)] = { t: 's', th: cxUI.pth, d: cxUI.d, scr: /관$/.test(scr) ? scr : scr + '관', mv, tm, at: Date.now() };
+      try { await saveMyDoc({ cx }); Object.assign(cxUI, { mv, scr: /관$/.test(scr) ? scr : scr + '관', tm, th: cxUI.pth }); toast('회차를 추가했어요'); } catch { toast('추가하지 못했어요'); }
+    }
+  });
+  // 좌석판: 마우스를 올리면 좌석 하나가 아니라 그 구역 전체가 한꺼번에 표시돼요
+  document.addEventListener('mouseover', e => {
+    const map = document.querySelector('.sb-map'); if (!map) return;
+    const s = e.target.closest && e.target.closest('.sb-s, .sb-zones [data-cx-zone]');
+    const z = s ? s.dataset.cxZone : '';
+    if (map.dataset.hz === z) return; map.dataset.hz = z;
+    map.classList.toggle('hovering', !!z);
+    map.querySelectorAll('.sb-s').forEach(b => b.classList.toggle('hov', b.dataset.cxZone === z));
+    document.querySelectorAll('.sb-zones [data-cx-zone]').forEach(b => b.classList.toggle('hov', b.dataset.cxZone === z));
+    const h = document.getElementById('sb-hint'); if (!h) return;
+    const chip = z && document.querySelector('.sb-zones [data-cx-zone="' + z + '"]');
+    h.classList.toggle('on', !!z);
+    h.textContent = z ? `👆 ${chip ? chip.textContent : zoneName(z)} — ${cxUI.zs.includes(z) ? '누르면 이 구역 선택이 풀려요' : cxUI.zs.length >= CX_MAX_ZONES ? `이미 ${CX_MAX_ZONES}개를 골랐어요 · 하나를 풀고 눌러 주세요` : '누르면 이 구역이 통째로 골라져요'}` : '구역 위에 마우스를 올리면 구역 전체가 표시돼요';
+  });
+  /*CX-END*/
+
   /* ---------- 리뷰 ---------- */
   // reviews/<viewerId> 문서 하나에 { films: { <영화id>: {rating, text, at}, ... } }
   const form = { filmId: null, nick: '', rating: 0, verdict: '', title: '', text: '', editing: false, busy: false, msg: '', err: false, confirmDel: null, filter: 'all', sort: 'new', open: null };
@@ -605,7 +1135,7 @@
   // 👍/👎: 직접 고른 값이 없으면(예전 리뷰) 별점 3점 이상을 👍로 봄
   // 추천: 각 사람의 reviews/<id> 문서 안 likes 맵에 "작성자id~영화id": true 로 저장
   const likeKey = (uid, filmId) => uid + '~' + filmId;
-  const myDoc = () => reviewDocs.find(d => d.uid === myId) || { films: {}, likes: {}, comments: {}, hype: {}, seats: {}, taste: {} };
+  const myDoc = () => reviewDocs.find(d => d.uid === myId) || { films: {}, likes: {}, comments: {}, hype: {}, seats: {}, taste: {}, cx: {} };
   // 기대돼요: 각 사람의 reviews/<id> 문서 안 hype 맵에 "영화id": true
   const hypeCount = (filmId) => reviewDocs.filter(d => d.hype && d.hype[filmId]).length;
   const myHype = (filmId) => !!(myDoc().hype || {})[filmId];
@@ -622,7 +1152,7 @@
   }
   const myLikes = () => myDoc().likes || {};
   const likeCount = (uid, filmId) => { const k = likeKey(uid, filmId); return reviewDocs.filter(d => d.likes && d.likes[k]).length; };
-  const docBody = (d, patch) => { const b = { films: d?.films || {}, likes: d?.likes || {}, comments: d?.comments || {}, hype: d?.hype || {} }; if (d?.nick) b.nick = d.nick; if (d?.seats && Object.keys(d.seats).length) b.seats = d.seats; if (d?.taste && Object.keys(d.taste).length) b.taste = d.taste; /* 좌석 후기가 있을 때만 보냄 (예전 보안 규칙에서도 영화 리뷰는 저장되도록) */ return { ...b, ...patch }; };
+  const docBody = (d, patch) => { const b = { films: d?.films || {}, likes: d?.likes || {}, comments: d?.comments || {}, hype: d?.hype || {} }; if (d?.nick) b.nick = d.nick; if (d?.seats && Object.keys(d.seats).length) b.seats = d.seats; if (d?.taste && Object.keys(d.taste).length) b.taste = d.taste; if (d?.cx && Object.keys(d.cx).length) b.cx = d.cx; /* 좌석 후기가 있을 때만 보냄 (예전 보안 규칙에서도 영화 리뷰는 저장되도록) */ return { ...b, ...patch }; };
   let useNick = false;   // GitHub 버전: 이름 대신 닉네임을 써요
   const savedNick = () => { try { return localStorage.getItem('smo.nick') || ''; } catch { return ''; } };
   const nickHTML = () => useNick ? `<input type="text" id="rv-nick" class="rv-title" maxlength="20" placeholder="닉네임 (다른 사람에게 보이는 이름, 20자까지)" value="${esc(form.nick || myDoc().nick || savedNick())}">` : '';
@@ -1047,11 +1577,12 @@
       render(true);
     }, () => { movieState = 'off'; render(true); });
     db.collection('reviews').onSnapshot(snap => {
-      reviewDocs = snap.docs.map(d => { const x = d.data() || {}; return { uid: d.id, films: x.films || {}, likes: x.likes || {}, comments: x.comments || {}, hype: x.hype || {}, seats: x.seats || {}, taste: x.taste || {}, nick: x.nick || '' }; });
+      reviewDocs = snap.docs.map(d => { const x = d.data() || {}; return { uid: d.id, films: x.films || {}, likes: x.likes || {}, comments: x.comments || {}, hype: x.hype || {}, seats: x.seats || {}, taste: x.taste || {}, cx: x.cx || {}, nick: x.nick || '' }; });
       const wasReady = storeState === 'ready';
+      try { cxCheck(); } catch {}   // 내가 기다리는 취소표가 나왔는지
       storeState = 'ready';
       const r = currentRoute();
-      if (r.view === 'movie') { renderSummary(); renderHype(); }
+      if (r.view === 'movie') { renderSummary(); renderHype(); renderCx(); }
       else if (r.view === 'venue') { if (!wasReady) renderSeatForm(); renderVenueLive(); }
       else if (r.view === 'reviews') { const a = document.activeElement?.id; if (a !== 'rv-text' && a !== 'rv-title' && a !== 'cm-text') renderReviews(); }
       else if (r.view === 'list') render(true);
@@ -1143,7 +1674,12 @@
             <div class="fly-sub">🔥 공감 많은 후기</div>${top.length ? `<ul>${top.map(rv).join('')}</ul>` : `<div class="fly-empty">아직 공감받은 후기가 없어요.</div>`}
             <div class="fly-sub">🆕 최근 후기</div>${latest.length ? `<ul>${latest.map(rv).join('')}</ul>` : `<div class="fly-empty">${recent.length ? '새 후기를 기다리고 있어요.' : '아직 후기가 없어요.'}</div>`}</div>`;
         })(),
-        flyCol('특전', '#movies-perks', perkMovies.slice(0, 7).map(({ m, cur }) => flyItem(`#movie-${m.id}`, m.title, cur.status === 'past' ? '지난 특전' : (cur.status === 'soon' ? '예정 · ' : '') + esc(cut(perkShort(cur.text), 12)))), '특전 정보가 없어요.')
+        flyCol('특전', '#movies-perks', perkMovies.slice(0, 7).map(({ m, cur }) => flyItem(`#movie-${m.id}`, m.title, cur.status === 'past' ? '지난 특전' : (cur.status === 'soon' ? '예정 · ' : '') + esc(cut(perkShort(cur.text), 12)))), '특전 정보가 없어요.'),
+        (() => {   // 취소표 줍기: 취소표가 나왔거나 기다리는 사람이 많은 영화
+          const { waits, drops } = cxAll(); const lw = waits.filter(cxLive), ld = drops.filter(dropLive);
+          const items = all.filter(m => m.rel <= 3).map(m => ({ m, n: new Set(lw.filter(w => w.mv === m.id).map(w => w.uid)).size, d: ld.filter(x => x.mv === m.id).length })).filter(x => x.n || x.d).sort((a, b) => b.d - a.d || b.n - a.n).slice(0, 6);
+          return flyCol('취소표 줍기', '#movies-cx', items.map(x => flyItem('#movies-cx', x.m.title, x.d ? `🎟️ 취소표 ${x.d}장` : `🧍 ${x.n}명 대기`)), '아직 기다리는 사람이 없어요. 눌러서 둘러보기').replace('<div class="fly-col">', '<div class="fly-col" data-cxcol>');
+        })()
       ].join('');
     }
     const list = [...CONCERTS].sort((a, b) => a.d - b.d);
@@ -1843,7 +2379,7 @@ const cf = D.items.filter(x => x.cf && x.cf.v > 0).sort((a, b) => b.cf.v - a.cf.
   /*RECO-END*/
 
   /* ---------- 두 번째 화면: 고른 항목만 보여 주는 목록 ---------- */
-  const LISTS = { movies: 1, 'movies-picks': 1, 'movies-now': 1, 'movies-soon': 1, 'movies-reviews': 1, 'movies-perks': 1, concerts: 1, venues: 1 };
+  const LISTS = { movies: 1, 'movies-picks': 1, 'movies-now': 1, 'movies-soon': 1, 'movies-reviews': 1, 'movies-perks': 1, 'movies-cx': 1, concerts: 1, venues: 1 };
   // 하위 항목에 마우스를 올리면 그 목록을 바로 보여 주고, 포스터·카드가 위에서 차례로 떨어지듯 나와요
   function dropIn(root) {
     if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -1865,7 +2401,7 @@ const cf = D.items.filter(x => x.cf && x.cf.v > 0).sort((a, b) => b.cf.v - a.cf.
     }, 120);
   });
   document.addEventListener('mouseout', (e) => { if (e.target.closest('.subnav a')) clearTimeout(subHoverTimer); });  function subNav(kind) {
-    const tabs = [['movies', '전체'], ['movies-picks', '추천'], ['movies-now', '개봉작'], ['movies-soon', '개봉예정작'], ['movies-reviews', '후기'], ['movies-perks', '특전']];
+    const tabs = [['movies', '전체'], ['movies-picks', '추천'], ['movies-now', '개봉작'], ['movies-soon', '개봉예정작'], ['movies-reviews', '후기'], ['movies-perks', '특전'], ['movies-cx', '취소표 줍기']];
     return `<nav class="subnav" aria-label="영화 목록 종류">${tabs.map(([k, l]) => `<a href="#${k}"${k === kind ? ' aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
   }
   const listIntro = (title, desc, count) => `<div class="intro"><h1>${title}${count != null ? ` (${count})` : ''}</h1><div><p>${desc}</p></div></div>`;
@@ -1878,6 +2414,7 @@ const cf = D.items.filter(x => x.cf && x.cf.v > 0).sort((a, b) => b.cf.v - a.cf.
     const all = allMovies();
     const now = all.filter(m => m.rel <= 0).sort((a, b) => b.rel - a.rel);
     const soon = all.filter(m => m.rel > 0).sort((a, b) => a.rel - b.rel);
+    if (kind === 'movies-cx') return pageCxList(all);
     if (kind === 'movies-now')
       return listIntro('개봉작', '지금 극장에서 상영 중인 영화예요. 포스터를 누르면 시놉시스, 예고편, 정보, 리뷰를 볼 수 있어요.', now.length) + subNav(kind) + `<div class="list-gap"></div>` + posterGrid(now, '상영 중인 영화가 없어요.');
     if (kind === 'movies-soon')
@@ -1940,7 +2477,7 @@ const cf = D.items.filter(x => x.cf && x.cf.v > 0).sort((a, b) => b.cf.v - a.cf.
       const m = findMovie(r.id);
       if (!m) { page.innerHTML = `<div class="intro"><h1>영화</h1><p>${movieState === 'loading' ? '영화 정보를 불러오는 중이에요…' : '이 영화를 찾을 수 없어요. 삭제되었을 수 있어요.'}</p></div><a class="link muted" href="#movies">← 영화 목록</a>`; return; }
       if (form.filmId !== m.id) Object.assign(form, { filmId: m.id, rating: 0, verdict: '', title: '', text: '', editing: false, msg: '', err: false, confirmDel: null, filter: 'all', sort: 'new', open: null, cmOpen: null, cmText: '', cmMsg: '', cmConfirm: null });
-      if (r.view === 'movie') { page.innerHTML = pageMovie(m); renderSummary(); renderHype(); }
+      if (r.view === 'movie') { page.innerHTML = pageMovie(m); renderSummary(); renderHype(); renderCx(); }
       else { page.innerHTML = pageReviews(m); renderReviews(); }
     }
     else if (r.view === 'editor') {
@@ -1981,7 +2518,8 @@ const cf = D.items.filter(x => x.cf && x.cf.v > 0).sort((a, b) => b.cf.v - a.cf.
     started = true; confirmDelMovie = null; closeFly(true); render();
     const r = currentRoute();
     const sec = r.view === 'all' && r.focus ? $(FOCUS[r.focus]) : null;
-    if (sec) sec.scrollIntoView(); else window.scrollTo(0, 0);
+    if (sec) sec.scrollIntoView(); else if (scrollTarget && $(scrollTarget)) $(scrollTarget).scrollIntoView({ block: 'start' }); else window.scrollTo(0, 0);
+    scrollTarget = null;
   });
 
   // 접속하면 항상 첫 화면(영화 + 콘서트)의 맨 위부터 보여 줌
