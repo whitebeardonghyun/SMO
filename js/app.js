@@ -624,7 +624,6 @@
   const CX_RN = { f: '앞', m: '중간', b: '뒤' }, CX_CN = { l: '왼쪽', c: '가운데', r: '오른쪽' };
   function zoneName(k, wide = true) {
     const [r, c] = String(k).split('-');
-    if (k === 'm-c') return '🎯 명당';
     if (!wide) return { f: '앞쪽', m: '중간', b: '뒤쪽' }[r] || k;
     return `${CX_RN[r] || ''} ${CX_CN[c] || ''}`.trim();
   }
@@ -723,12 +722,12 @@
     const grid = rows.map(row => {
       const cells = Array(maxX).fill(null); row.cells.forEach(c => { cells[c.x] = c; });
       const rz = row.cells.length ? row.cells[0].z[0] : prevRz, zt = prevRz && rz !== prevRz; prevRz = rz;
-      return `<div class="sb-r${zt ? ' zt' : ''}"><span class="sb-rl">${row.r}</span>${cells.map((c, x) => c ? `<button type="button" class="sb-s${zb.has(x) ? ' zl' : ''} z-${c.z[0]}${c.z === 'm-c' ? ' best' : ''}${cxUI.zs.includes(c.z) ? ' on' : ''}${dropSeats.has(c.id) ? ' drop' : dropZ.has(c.z) ? ' dropz' : ''}${(L.wheel || []).includes(c.id) ? ' wheel' : ''}${(L.light || []).includes(row.r) ? ' light' : ''}" data-cx-zone="${c.z}" title="${c.id} · ${zoneName(c.z)}">${c.n}</button>` : `<span class="sb-gap${zb.has(x) ? ' zl' : ''}"></span>`).join('')}<span class="sb-rl">${row.r}</span></div>`;
+      return `<div class="sb-r${zt ? ' zt' : ''}"><span class="sb-rl">${row.r}</span>${cells.map((c, x) => c ? `<button type="button" class="sb-s${zb.has(x) ? ' zl' : ''} z-${c.z[0]} zc-${c.z}${c.z === 'm-c' ? ' best' : ''}${cxUI.zs.includes(c.z) ? ' on' : ''}${dropSeats.has(c.id) ? ' drop' : dropZ.has(c.z) ? ' dropz' : ''}${(L.wheel || []).includes(c.id) ? ' wheel' : ''}${(L.light || []).includes(row.r) ? ' light' : ''}" data-cx-zone="${c.z}" title="${c.id} · ${zoneName(c.z)}">${c.n}</button>` : `<span class="sb-gap${zb.has(x) ? ' zl' : ''}"></span>`).join('')}<span class="sb-rl">${row.r}</span></div>`;
     }).join('');
     const zones = ALL_ZONES.filter(k => count[k]);
-    return `<div class="sb-wrap"><div class="cx-screen">SCREEN</div><div class="sb-hint" id="sb-hint">구역 위에 마우스를 올리면 구역 전체가 표시돼요</div><div class="sb-map">${grid}</div>
-      <div class="sb-legend"><span><i class="lg best"></i>🎯 명당</span><span><i class="lg f"></i>앞</span><span><i class="lg m"></i>중간</span><span><i class="lg b"></i>뒤</span>${(L.wheel || []).length ? '<span><i class="lg wheel"></i>장애인석</span>' : ''}${(L.light || []).length ? '<span><i class="lg light"></i>Light존</span>' : ''}<span><i class="lg drop"></i>취소표</span></div>
-      <div class="sb-zones">${zones.map(k => { const nw = new Set(showWaits.filter(w => waitZones(w).includes(k)).map(w => w.uid)).size; return `<button type="button" class="tag-btn" data-cx-zone="${k}" aria-pressed="${cxUI.zs.includes(k)}">${esc(zoneName(k))} · ${count[k]}석${nw ? ` · 🧍${nw}` : ''}</button>`; }).join('')}</div>
+    return `<div class="sb-wrap"><div class="cx-screen">SCREEN</div><div class="sb-hint" id="sb-hint">마우스를 올리면 구역마다 다른 색으로 표시돼요</div><div class="sb-map">${grid}</div>
+      <div class="sb-legend"><span><i class="lg"></i>일반석</span>${(L.wheel || []).length ? '<span><i class="lg wheel"></i>장애인석</span>' : ''}${(L.light || []).length ? '<span><i class="lg light"></i>Light존</span>' : ''}<span><i class="lg drop"></i>취소표</span></div>
+      <div class="sb-zones">${zones.map(k => { const nw = new Set(showWaits.filter(w => waitZones(w).includes(k)).map(w => w.uid)).size; return `<button type="button" class="tag-btn zc-${k}" data-cx-zone="${k}" aria-pressed="${cxUI.zs.includes(k)}">${esc(zoneName(k))} · ${count[k]}석${nw ? ` · 🧍${nw}` : ''}</button>`; }).join('')}</div>
       <div class="cx-board-info">✅ ${esc(th)} ${esc(scr)} 실제 좌석 배치 · 총 ${total}석 · 좌석이나 아래 버튼을 누르면 그 구역이 골라져요</div></div>`;
   }
   const showAt = (x) => new Date(`${x.d}T${x.tm || '23:59'}:00`);
@@ -741,7 +740,7 @@
     reviewDocs.forEach(doc => Object.entries(doc.cx || {}).forEach(([k, v]) => { if (!v || !v.mv) return; const it = { ...v, key: k, uid: doc.uid }; if (v.t === 'w') waits.push(it); else if (v.t === 'd') drops.push(it); }));
     return { waits, drops };
   }
-  const cxUI = { th: CX_THEATERS[0], thOther: '', d: '', tm: '', z: 'mid', n: 1, front: false, sel: [], msg: '', err: false, busy: false, zs: ['m-c'], aisle: false, gz: 'm-c', gn: 1, gs: '', ga: false, total: 0 };
+  const cxUI = { th: CX_THEATERS[0], thOther: '', d: '', tm: '', z: 'mid', n: 1, front: false, sel: [], msg: '', err: false, busy: false, zs: [], aisle: false, gz: 'm-c', gn: 1, gs: '', ga: false, total: 0 };
   const cxTheater = () => cxUI.th === '__other' ? cxUI.thOther.trim().slice(0, 30) : cxUI.th;
   function cxSync() {
     const v = (id) => $(id)?.value;
@@ -790,10 +789,8 @@
           <label><span>날짜</span><input type="date" id="cx-d" value="${esc(cxUI.d)}"></label>
           <label><span>시간</span><input type="time" id="cx-tm" value="${esc(cxUI.tm)}"></label>
         </div>`}
-        <div class="cx-row"><span class="cx-l">구역</span><div class="tag-pick">${CX_PRESETS.map(([k, l, zs]) => { const on = zs.length === cxUI.zs.length && zs.every(z => cxUI.zs.includes(z)); return `<button type="button" class="tag-btn" data-cx-preset="${k}" aria-pressed="${on}">${l}</button>`; }).join('')}</div>
-          <label class="cx-chk"><input type="checkbox" id="cx-aisle" ${cxUI.aisle ? 'checked' : ''}> 🚶 통로 쪽이면 좋겠어요</label></div>
         ${cxBoard(cxUI.total, cxUI.scr, sw, sd)}
-        <div class="cx-zsel">고른 구역: <b>${cxUI.zs.length ? cxUI.zs.map(k => esc(zoneName(k, cxLayout(cxUI.total).cols.length > 1))).join(' · ') : '구역판에서 칸을 눌러 주세요'}</b></div>
+        <div class="cx-zsel">고른 구역: <b>${cxUI.zs.length ? cxUI.zs.map(k => esc(zoneName(k, cxLayout(cxUI.total).cols.length > 1))).join(' · ') : '좌석판에서 원하는 구역을 눌러 주세요 (최대 2개)'}</b></div>
         <div class="cx-row"><span class="cx-l">인원</span><div class="tag-pick"><button type="button" class="tag-btn" data-cx-n="1" aria-pressed="${cxUI.n === 1}">🙋 1석</button><button type="button" class="tag-btn" data-cx-n="2" aria-pressed="${cxUI.n === 2}">👫 2석 연석</button></div></div>
         <div class="cx-actions"><span class="msg ${cxUI.err ? 'err' : ''}" id="cx-msg">${esc(cxUI.msg)}</span><button type="submit" class="submit" ${cxUI.busy ? 'disabled' : ''}>🙏 저도 기다릴래요</button></div>
       </form>
@@ -825,7 +822,7 @@
     if (!cxUI.d || !cxUI.tm) return cxMsg('날짜와 시간을 입력해 주세요.', true);
     if (!cxLive({ d: cxUI.d, tm: cxUI.tm })) return cxMsg('이미 지난 회차예요.', true);
     const cx = cxClean({ ...(myDoc().cx || {}) });
-    if (!cxUI.zs.length) return cxMsg('구역판에서 원하는 칸을 골라 주세요.', true);
+    if (!cxUI.zs.length) return cxMsg('좌석판에서 원하는 구역을 먼저 골라 주세요.', true);
     if (Object.values(cx).some(w => w.t === 'w' && w.mv === m.id && w.th === th && w.d === cxUI.d && w.tm === cxUI.tm && (w.zs || []).slice().sort().join() === cxUI.zs.slice().sort().join() && +w.n === cxUI.n)) return cxMsg('이미 같은 조건으로 기다리고 있어요.', true);
     if (Object.keys(cx).length >= 40) return cxMsg('알림은 40개까지 걸 수 있어요. 지난 알림을 지워 주세요.', true);
     cx['w' + Date.now().toString(36)] = { t: 'w', mv: m.id, title: m.title, th, d: cxUI.d, tm: cxUI.tm, zs: [...cxUI.zs.slice(0, CX_MAX_ZONES)], n: cxUI.n, aisle: !!cxUI.aisle, at: Date.now() };
@@ -1040,6 +1037,8 @@
     rows.forEach(x => x.times.sort());
     return rows.sort((a, b) => (b.custom - a.custom) || (parseInt(a.scr) - parseInt(b.scr)));
   }
+  // 넓은 화면: 시간표(왼쪽) 옆에 좌석판(오른쪽)이 바로 나와요. 좁은 화면은 아래로 이어져요
+  const cxSideBySide = () => { try { return window.matchMedia('(min-width: 1024px)').matches; } catch { return false; } };
   function pageCxList(all) {
     const { waits, drops } = cxAll();
     const live = drops.filter(dropLive).sort((a, b) => b.at - a.at);
@@ -1081,7 +1080,8 @@
     // ③ 구역 · 인원
     const m = cxUI.mv && cxUI.th === pth ? cxFind(cxUI.mv) : null;
     const step3 = m && cxUI.tm ? `<div class="group-label cx-step" id="cx-step3"><span>③ 구역 · 인원 정하고 기다리기</span><span>🎟️</span></div><div id="cx-box">${cxBoxHTML(m, { fixed: true })}</div>` : '';
-    return listIntro('취소표 줍기', '매진된 회차의 취소표를 함께 기다려요. 극장 → 상영관과 시간 → 구역 순서로 골라 주세요.', null) + subNav('movies-cx') + `<div class="list-gap"></div>` + head + step1 + step2 + step3;
+    return listIntro('취소표 줍기', '매진된 회차의 취소표를 함께 기다려요. 극장 → 상영관과 시간 → 구역 순서로 골라 주세요.', null) + subNav('movies-cx') + `<div class="list-gap"></div>` + head + step1
+      + `<div class="cx-split${step3 ? ' has3' : ''}"><div class="cx-left">${step2}</div><div class="cx-right">${step3 || '<div class="cx-right-empty">🎟️<b>왼쪽 시간표에서 회차를 눌러 주세요</b><span>그 상영관의 좌석판이 여기에 나와요</span></div>'}</div></div>`;
   }
   document.addEventListener('click', async (e) => {
     if (e.target.closest('[data-goto-cx], [data-cxcol] a[href^="#movie-"]')) scrollTarget = 'cx-sec';
@@ -1093,7 +1093,7 @@
     let b;
     if ((b = e.target.closest('[data-cx-th-pick]'))) { const rd = Object.keys(CX_REAL[b.dataset.cxThPick] || {}).sort().find(x => x >= ymd(new Date())); Object.assign(cxUI, { pth: b.dataset.cxThPick, mv: null, tm: '', scr: '', sel: [], msg: '' }, rd ? { d: rd } : {}); rerenderKeep(); setTimeout(() => $('cx-step2')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); return; }
     if ((b = e.target.closest('[data-cx-day]'))) { Object.assign(cxUI, { d: b.dataset.cxDay, mv: null, tm: '', scr: '', sel: [] }); rerenderKeep(); return; }
-    if ((b = e.target.closest('[data-cx-show]'))) { const [mv, scr, tm] = b.dataset.cxShow.split('|'); Object.assign(cxUI, { mv, scr, tm, th: cxUI.pth, sel: [], msg: '', total: +b.dataset.cxTotal || 0 }); { const avail = cxAvailZones(); cxUI.zs = cxUI.zs.filter(z => avail.includes(z)); if (!cxUI.zs.length) cxUI.zs = [avail.includes('m-c') ? 'm-c' : avail[Math.floor(avail.length / 2)]]; if (!avail.includes(cxUI.gz)) cxUI.gz = cxUI.zs[0]; } rerenderKeep(); setTimeout(() => $('cx-step3')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); return; }
+    if ((b = e.target.closest('[data-cx-show]'))) { const [mv, scr, tm] = b.dataset.cxShow.split('|'); Object.assign(cxUI, { mv, scr, tm, th: cxUI.pth, sel: [], msg: '', total: +b.dataset.cxTotal || 0 }); { const avail = cxAvailZones(); cxUI.zs = cxUI.zs.filter(z => avail.includes(z)); if (!avail.includes(cxUI.gz)) cxUI.gz = cxUI.zs[0] || avail[0]; } rerenderKeep(); if (!cxSideBySide()) setTimeout(() => $('cx-step3')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); return; }
     if (e.target.closest('[data-cx-addshow]')) {
       const mv = $('cxa-mv')?.value, scr = ($('cxa-scr')?.value || '').trim().slice(0, 10), tm = $('cxa-tm')?.value;
       if (!mv || !scr || !tm) { toast('영화 · 상영관 · 시간을 모두 넣어 주세요'); return; }
@@ -1107,6 +1107,7 @@
   document.addEventListener('mouseover', e => {
     const map = document.querySelector('.sb-map'); if (!map) return;
     const s = e.target.closest && e.target.closest('.sb-s, .sb-zones [data-cx-zone]');
+    if (!s && e.target.closest('.sb-map')) return;
     const z = s ? s.dataset.cxZone : '';
     if (map.dataset.hz === z) return; map.dataset.hz = z;
     map.classList.toggle('hovering', !!z);
@@ -1115,7 +1116,7 @@
     const h = document.getElementById('sb-hint'); if (!h) return;
     const chip = z && document.querySelector('.sb-zones [data-cx-zone="' + z + '"]');
     h.classList.toggle('on', !!z);
-    h.textContent = z ? `👆 ${chip ? chip.textContent : zoneName(z)} — ${cxUI.zs.includes(z) ? '누르면 이 구역 선택이 풀려요' : cxUI.zs.length >= CX_MAX_ZONES ? `이미 ${CX_MAX_ZONES}개를 골랐어요 · 하나를 풀고 눌러 주세요` : '누르면 이 구역이 통째로 골라져요'}` : '구역 위에 마우스를 올리면 구역 전체가 표시돼요';
+    h.textContent = z ? `👆 ${chip ? chip.textContent : zoneName(z)} — ${cxUI.zs.includes(z) ? '누르면 이 구역 선택이 풀려요' : cxUI.zs.length >= CX_MAX_ZONES ? `이미 ${CX_MAX_ZONES}개를 골랐어요 · 하나를 풀고 눌러 주세요` : '누르면 이 구역이 통째로 골라져요'}` : '마우스를 올리면 구역마다 다른 색으로 표시돼요';
   });
   /*CX-END*/
 
@@ -1781,9 +1782,10 @@
   }
 
   /* ---------- 라우팅 ---------- */
+  let hoverRoute = null;
   let started = false;
   function currentRoute() {
-    const h = location.hash.slice(1);
+    const h = (hoverRoute || location.hash).slice(1);   /* hoverRoute: menu hovered (works inside claude.ai too) */
     // 첫 화면: 영화와 콘서트를 한 페이지에 함께 보여 줌 (#movies / #concerts 는 해당 구역으로 이동)
     // 첫 화면: 영화 / 콘서트 두 항목만. 누르면 목록(#movies / #concerts)으로 이동
     if (!started || h === '' || h === 'home') return { view: 'home' };
@@ -2387,6 +2389,8 @@ const cf = D.items.filter(x => x.cf && x.cf.v > 0).sort((a, b) => b.cf.v - a.cf.
       el.style.animation = `dropIn .5s cubic-bezier(.2,.7,.2,1) ${Math.min(i, 24) * 40}ms backwards`;
     });
   }
+  document.addEventListener('click', (e) => { const a = e.target.closest('.subnav a[href^="#"]'); if (!a) return; const t = a.getAttribute('href'); if (location.hash === t && hoverRoute && hoverRoute !== t) { e.preventDefault(); hoverRoute = null; render(); } });
+  window.addEventListener('hashchange', () => { hoverRoute = null; const pg = document.getElementById('page'); if (pg) pg.style.minHeight = ''; });
   let subHoverTimer = null;
   document.addEventListener('mouseover', (e) => {
     const a = e.target.closest('.subnav a[href^="#"]');
@@ -2394,11 +2398,12 @@ const cf = D.items.filter(x => x.cf && x.cf.v > 0).sort((a, b) => b.cf.v - a.cf.
     clearTimeout(subHoverTimer);
     subHoverTimer = setTimeout(() => {   // 잠깐(0.12초) 머물렀을 때만 바꿔요 (지나가기만 하면 그대로)
       const target = a.getAttribute('href');
-      if (location.hash === target) return;
-      try { history.replaceState(null, '', target); } catch { location.hash = target; return; }
+      if ((hoverRoute || location.hash) === target) return;
+      hoverRoute = target; try { history.replaceState(null, '', target); } catch {}
+      const pg = $('page'); if (pg) pg.style.minHeight = Math.max(pg.offsetHeight, parseFloat(pg.style.minHeight) || 0) + 'px';   /* keep height: no jump */
       started = true; render(); dropIn($('page'));
       document.querySelectorAll('.subnav a').forEach(x => { if (x.getAttribute('href') === target) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current'); });
-    }, 120);
+    }, 180);
   });
   document.addEventListener('mouseout', (e) => { if (e.target.closest('.subnav a')) clearTimeout(subHoverTimer); });  function subNav(kind) {
     const tabs = [['movies', '전체'], ['movies-picks', '추천'], ['movies-now', '개봉작'], ['movies-soon', '개봉예정작'], ['movies-reviews', '후기'], ['movies-perks', '특전'], ['movies-cx', '취소표 줍기']];
