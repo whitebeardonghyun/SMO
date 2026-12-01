@@ -13,12 +13,12 @@ img { max-width: 100%; }
   --line: #222222;
   --field: #0E0E0E;
   --danger: #FF5A4E;
-  --font: "Inter", "Noto Sans KR", "Helvetica Neue", Arial, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --font: "IBM Plex Sans KR", "Inter", "Noto Sans KR", "Helvetica Neue", Arial, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body { background: var(--bg); height: 100%; }
-body { color: var(--fg); font-family: var(--font); font-size: 13px; line-height: 1.35; font-weight: 500; letter-spacing: -0.01em; -webkit-font-smoothing: antialiased; }
+body { color: var(--fg); font-family: var(--font); font-size: 13px; line-height: 1.35; font-weight: 400; letter-spacing: -0.01em; -webkit-font-smoothing: antialiased; }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
 button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
@@ -105,8 +105,8 @@ body.is-home footer.foot { display: none; }
 .home-sub.open .fly-col:nth-child(5) { animation-delay: .12s; }
 .home2 { padding-bottom: 8px !important; }
 .choice2 .lbl { color: var(--muted); font-size: 15px; letter-spacing: 0; }
-.choice2 .word { font-size: clamp(60px, 10.5vw, 220px); font-weight: 500; line-height: .9; letter-spacing: -0.06em; }
-@media (max-width: 720px) { .home2 { grid-template-columns: 1fr; gap: 8px; } .choice2 .word { font-size: clamp(56px, 19vw, 140px); } }
+.choice2 .word { font-family: 'Bebas Neue', Inter, sans-serif; font-size: clamp(44px, 4.2vw, 56px); font-weight: 400; line-height: 1; letter-spacing: 0.06em; text-transform: uppercase; }
+@media (max-width: 720px) { .home2 { grid-template-columns: 1fr; gap: 8px; } .choice2 .word { font-size: clamp(42px, 12vw, 56px); } }
 
 /* ---------- 예매 현황 (예매율 · 성별 · 연령대) ---------- */
 .stats-wrap { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
@@ -967,3 +967,11 @@ body { font-size: 14px; transition: background-color .3s ease, color .3s ease; }
 .sb-s.wheel, .sb-s.wheel.hov, .sb-s.wheel.on { background-color: #5AB0FF; color: #fff; }
 .sb-s.drop { background-color: #2BA84A; color: #fff; }
 .sb-zones .tag-btn[class*="zc-"]::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--zc); vertical-align: -1px; }
+/* ---------- 모던 시네마 폰트: 로고·숫자는 Bebas Neue, 한글 제목은 도현, 본문은 그대로 ---------- */
+header.top > a:first-child { font-family: 'Bebas Neue', Inter, sans-serif; font-weight: 400; letter-spacing: 0.06em; font-size: clamp(38px, 4.4vw, 52px); }
+.detail-top h1 { font-family: 'Do Hyeon', 'Noto Sans KR', sans-serif; font-weight: 400; letter-spacing: -0.01em; line-height: 1.02; font-size: clamp(34px, 5vw, 68px); }
+.fly-col h4, .rec-row-head h3, .rh-title, .venue-card b, .vs-card b, .dc-title, .cx-head b, .hn-main, .seat-empty b { font-family: 'Do Hyeon', 'Noto Sans KR', sans-serif; font-weight: 400; letter-spacing: 0; }
+.st-big, .rv-score, .avg-big, .post .lk b { font-family: 'Bebas Neue', Inter, sans-serif; font-weight: 400; letter-spacing: 0.02em; }
+/* 한글 줄바꿈: 단어 중간에서 끊기지 않게, 문단은 읽기 편한 줄 간격으로 */
+body { word-break: keep-all; overflow-wrap: break-word; }
+p, .note, .hint { line-height: 1.6; text-wrap: pretty; }
